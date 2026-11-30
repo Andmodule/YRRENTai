@@ -204,6 +204,12 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
   // that failed to load must not stop watching a run.
   const bookingSend = useBookingSend(propertyId, basePriceOn && datesAccess.enabled);
 
+  /** Nights of the month whose RentAI price is saved but differs from Booking's (the «●» cells), in order. */
+  const unsent = useMemo(() => {
+    if (!cellRows) return [];
+    return nights.filter((n) => !n.past && cellRows.get(n.ymd)?.booking?.pending).map((n) => n.ymd);
+  }, [cellRows, nights]);
+
   /** «Отправить в Booking» of the base price works here: the old «Цена на канале» would only fight it. */
   const baseSends = basePriceOn && basePrices.data != null && basePrices.data.bookingSend == null;
 
@@ -397,6 +403,16 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
             ) : null}
             {basePriceOn && datesAccess.enabled ? (
               <BookingSendStatus job={bookingSend.job} monthFrom={from} monthTo={to} onPick={onRange} />
+            ) : null}
+            {unsent.length > 0 && !bookingSend.running ? (
+              <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+                <span className="min-w-0 flex-1">
+                  <span className="text-amber-600">●</span> {t('unsentBanner', { count: unsent.length })}
+                </span>
+                <Button type="button" size="sm" variant="outline" onClick={() => onRange(unsent[0]!, unsent[unsent.length - 1]!)}>
+                  {t('unsentPick')}
+                </Button>
+              </div>
             ) : null}
             <MonthGrid month={month} nights={nights} selection={selection} onPick={onPick} onRange={onRange} rows={cellRows} />
             <p className="mt-2 text-xs text-muted-foreground">{t('gridHint')}</p>
