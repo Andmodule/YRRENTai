@@ -9,7 +9,7 @@ import { toast } from 'sonner';
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ResponsiveModal, ResponsiveModalContent } from '@/components/ui/responsive-modal';
-import { Select } from '@/components/ui/select';
+import { PropertyPicker } from './PropertyPicker';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useDateLocale } from '@/hooks/useDateLocale';
 import { useProperties } from '@/hooks/use-properties';
@@ -344,20 +344,15 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
           <span className="hidden sm:inline">{t('back')}</span>
         </Link>
         <div className="w-56 max-w-[60vw]">
-          <Select
-            aria-label={t('propertyAria')}
+          <PropertyPicker
+            ariaLabel={t('propertyAria')}
+            searchPlaceholder={t('propertySearch')}
+            noMatchText={t('propertyNoMatch')}
             value={propertyId}
-            onChange={(e) => router.push(`/dashboard/calendar/${e.target.value}?month=${month}`)}
-          >
-            {allProperties.some((p) => p.id === propertyId) ? null : (
-              <option value={propertyId}>{property?.title ?? '…'}</option>
-            )}
-            {allProperties.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </Select>
+            currentLabel={allProperties.find((p) => p.id === propertyId)?.name ?? property?.title ?? '…'}
+            options={allProperties.map((p) => ({ id: p.id, name: p.name }))}
+            onPick={(id) => router.push(`/dashboard/calendar/${id}?month=${month}`)}
+          />
         </div>
         <div className="ml-auto flex items-center gap-1">
           <Button type="button" variant="ghost" size="icon" aria-label={t('prevMonth')} onClick={() => setMonth(shiftMonth(month, -1))}>
@@ -380,8 +375,9 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
         <CalendarError onRetry={() => refetch()} />
       ) : (isPending && !data) || (!property && isFetching) ? (
         // `!property && isFetching`: another property was picked, the previous one's data is still on screen.
-        <div className="grid flex-1 gap-1 pt-4" aria-busy>
+        <div className="relative grid flex-1 gap-1 pt-4" aria-busy>
           <Skeleton className="h-[420px] w-full rounded-xl" />
+          <MonthLoadingNote loading={t('loading')} slow={t('loadingSlow')} />
         </div>
       ) : !property ? (
         <div className="p-6 text-sm text-muted-foreground">{t('notFound')}</div>
@@ -539,6 +535,22 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
           }
         />
       </div>
+    </div>
+  );
+}
+
+/** Text over the empty month while it loads; after 4 s explains the backend wake-up (free Render sleeps). */
+function MonthLoadingNote({ loading, slow }: { loading: string; slow: string }) {
+  const [isSlow, setIsSlow] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setIsSlow(true), 4000);
+    return () => window.clearTimeout(id);
+  }, []);
+  return (
+    <div className="pointer-events-none absolute inset-x-0 top-4 flex h-[420px] flex-col items-center justify-center gap-2 px-6 text-center" role="status">
+      <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-hidden />
+      <span className="text-sm font-medium">{loading}</span>
+      {isSlow ? <span className="max-w-sm text-sm text-muted-foreground">{slow}</span> : null}
     </div>
   );
 }
