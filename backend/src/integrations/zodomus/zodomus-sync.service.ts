@@ -50,6 +50,21 @@ import { overlayAvailabilityWindows, overlayReadStart } from './zodomus-overlay-
 import { todayInTz } from '../../pricing/pricing-math.util';
 import { AIRBNB_CHANNEL_ID } from './airbnb/airbnb-pilot.util';
 
+/** Booking data the calendar shows for one property: closed nights, restrictions, prices (GET /availability). */
+export type CalendarOverlayValue = {
+  blockedDays: string[];
+  restrictions: OtaCalendarRestrictionHint[];
+  nightlyPrices: Record<string, number>;
+  nightlyPricesFrom: Record<string, number>;
+  /** Cheapest rate that is open for sale, per night. */
+  nightlyPricesFromOpen: Record<string, number>;
+  nightlyPriceMeta: Record<string, OtaNightlyPriceMeta>;
+  /** ISO currency from ARI when Zodomus sends it (often null). */
+  otaCurrency: string | null;
+  /** True when every linked-channel ARI fetch failed (channel / IP / status). */
+  ariUnavailable: boolean;
+};
+
 /** Zodomus queue status codes per official docs (inbound only — see ZODOMUS_BOOKING_FLOW). */
 const QUEUE_STATUS = {
   NEW: 1,
@@ -625,99 +640,135 @@ export class ZodomusSyncService {
       if (again && Date.now() - again.at < ZodomusSyncService.AVAILABILITY_OVERLAY_TTL_MS) {
         return again.value;
       }
-
-      const blocked = new Set<string>();
-      const restrictions: OtaCalendarRestrictionHint[] = [];
-      const nightlyPrices: Record<string, number> = {};
-      const nightlyPricesFrom: Record<string, number> = {};
-      const nightlyPricesFromOpen: Record<string, number> = {};
-      const nightlyPriceMeta: Record<string, OtaNightlyPriceMeta> = {};
-      const seenHint = new Set<string>();
-      let otaCurrency: string | null = null;
-      let attempted = 0;
-      let succeeded = 0;
-
-      for (const channelId of channelIds) {
-        const extId = this.propertyService.getExternalListingIdForZodomusChannel(property, channelId);
-        if (!extId) continue;
-        attempted += 1;
-        try {
-          const preferRoomId = this.propertyService.getZodomusRoomIdForChannel(property, channelId);
-          let preferRateId: string | null = null;
-          let rateNamesById: Record<string, string> | null = null;
-          try {
-            const ratesRaw = await this.zodomus.getRoomRatesRaw(channelId, extId);
-            preferRateId = pickPrimaryRateId(ratesRaw, preferRoomId);
-            rateNamesById = buildRateNameMapFromRoomRates(ratesRaw);
-          } catch (e) {
-            this.logger.debug(
-              `calendar overlay room-rates skip property=${property.id} ch=${channelId}: ${formatZodomusHttpException(e)}`,
-            );
-          }
-          const days: ReturnType<typeof extractZodomusInventoryDays> = [];
-          for (const w of overlayAvailabilityWindows(readFromYmd, dateToYmd)) {
-            const raw = await this.zodomus.getAvailability(channelId, extId, w.dateFrom, w.dateToExclusive);
-            if (otaCurrency == null) {
-              otaCurrency = resolveOtaChannelCurrency({
-                fromAri: extractCurrencyFromZodomusPayload(raw),
-                propertyCurrency: property.currency,
-                timezone: property.timezone,
-              });
-            }
-            days.push(...extractZodomusInventoryDays(raw, { preferRoomId, preferRateId, rateNamesById }));
-          }
-          const blockedDays = collectOtaBlockedDays(days);
-          for (const d of blockedDays) blocked.add(d);
-          this.logger.debug(
-            `calendar overlay property=${property.id} ch=${channelId} ext=${extId} room=${preferRoomId ?? 'all'} days=${days.length} blocked=${blockedDays.length}`,
-          );
-          for (const h of collectOtaRestrictionHints(days)) {
-            const key = `${h.date}:${h.kind}:${h.minStay ?? ''}`;
-            if (seenHint.has(key)) continue;
-            seenHint.add(key);
-            restrictions.push(h);
-          }
-          // First linked channel wins per date (Booking.com channel typically).
-          for (const [date, price] of Object.entries(collectOtaNightlyPrices(days))) {
-            if (nightlyPrices[date] == null) nightlyPrices[date] = price;
-          }
-          for (const [date, price] of Object.entries(collectOtaNightlyPricesFrom(days))) {
-            if (nightlyPricesFrom[date] == null) nightlyPricesFrom[date] = price;
-          }
-          for (const [date, price] of Object.entries(collectOtaNightlyPricesFromOpen(days))) {
-            if (nightlyPricesFromOpen[date] == null) nightlyPricesFromOpen[date] = price;
-          }
-          for (const [date, meta] of Object.entries(collectOtaNightlyPriceMeta(days))) {
-            if (nightlyPriceMeta[date] == null) nightlyPriceMeta[date] = meta;
-          }
-          succeeded += 1;
-        } catch (e) {
-          this.logger.warn(
-            `calendar inventory overlay failed property=${property.id} channel=${channelId}: ${formatZodomusHttpException(e)}`,
-          );
-        }
-      }
-
-      const value = {
-        blockedDays: [...blocked].sort(),
-        restrictions,
-        nightlyPrices,
-        nightlyPricesFrom,
-        nightlyPricesFromOpen,
-        nightlyPriceMeta,
-        otaCurrency,
-        ariUnavailable: attempted > 0 && succeeded === 0,
-      };
+      const value = await this.fetchOverlayUpstream(
+        property,
+        channelIds,
+        overlayAvailabilityWindows(readFromYmd, dateToYmd),
+      );
       this.availabilityOverlayCache.set(cacheKey, { at: Date.now(), value });
       return value;
     });
   }
 
   /**
-   * Ensures calendar ARI fetches are never concurrent and are spaced ≥10s apart
-   * (one linked property per slot). Cache hits skip this gate.
+   * One GET /availability window of one property for the stored Booking snapshot (ZODOMUS_ARI_SNAPSHOT_ENABLED),
+   * through the same one-at-a-time gate as the calendar overlay, `gapMs` after the previous upstream read.
+   * Null when the property has no readable channel (Zodomus off, not linked). The window must fit one request.
    */
-  private async runPacedOverlayUpstream<T>(fn: () => Promise<T>): Promise<T> {
+  async fetchOverlayWindowPaced(
+    property: PropertyEntity,
+    dateFromYmd: string,
+    dateToExclusiveYmd: string,
+    gapMs: number,
+  ): Promise<CalendarOverlayValue | null> {
+    if (!this.zodomus.isEnabled) return null;
+    const channelIds = this.resolveLinkedZodomusChannelIds(property);
+    if (channelIds.length === 0) return null;
+    return this.runPacedOverlayUpstream(
+      () =>
+        this.fetchOverlayUpstream(property, channelIds, [
+          { dateFrom: dateFromYmd, dateToExclusive: dateToExclusiveYmd },
+        ]),
+      gapMs,
+    );
+  }
+
+  /** Reads the overlay from Zodomus (no cache, no gate): room-rates + GET /availability per window, per channel. */
+  private async fetchOverlayUpstream(
+    property: PropertyEntity,
+    channelIds: number[],
+    windows: { dateFrom: string; dateToExclusive: string }[],
+  ): Promise<CalendarOverlayValue> {
+    const blocked = new Set<string>();
+    const restrictions: OtaCalendarRestrictionHint[] = [];
+    const nightlyPrices: Record<string, number> = {};
+    const nightlyPricesFrom: Record<string, number> = {};
+    const nightlyPricesFromOpen: Record<string, number> = {};
+    const nightlyPriceMeta: Record<string, OtaNightlyPriceMeta> = {};
+    const seenHint = new Set<string>();
+    let otaCurrency: string | null = null;
+    let attempted = 0;
+    let succeeded = 0;
+
+    for (const channelId of channelIds) {
+      const extId = this.propertyService.getExternalListingIdForZodomusChannel(property, channelId);
+      if (!extId) continue;
+      attempted += 1;
+      try {
+        const preferRoomId = this.propertyService.getZodomusRoomIdForChannel(property, channelId);
+        let preferRateId: string | null = null;
+        let rateNamesById: Record<string, string> | null = null;
+        try {
+          const ratesRaw = await this.zodomus.getRoomRatesRaw(channelId, extId);
+          preferRateId = pickPrimaryRateId(ratesRaw, preferRoomId);
+          rateNamesById = buildRateNameMapFromRoomRates(ratesRaw);
+        } catch (e) {
+          this.logger.debug(
+            `calendar overlay room-rates skip property=${property.id} ch=${channelId}: ${formatZodomusHttpException(e)}`,
+          );
+        }
+        const days: ReturnType<typeof extractZodomusInventoryDays> = [];
+        for (const w of windows) {
+          const raw = await this.zodomus.getAvailability(channelId, extId, w.dateFrom, w.dateToExclusive);
+          if (otaCurrency == null) {
+            otaCurrency = resolveOtaChannelCurrency({
+              fromAri: extractCurrencyFromZodomusPayload(raw),
+              propertyCurrency: property.currency,
+              timezone: property.timezone,
+            });
+          }
+          days.push(...extractZodomusInventoryDays(raw, { preferRoomId, preferRateId, rateNamesById }));
+        }
+        const blockedDays = collectOtaBlockedDays(days);
+        for (const d of blockedDays) blocked.add(d);
+        this.logger.debug(
+          `calendar overlay property=${property.id} ch=${channelId} ext=${extId} room=${preferRoomId ?? 'all'} days=${days.length} blocked=${blockedDays.length}`,
+        );
+        for (const h of collectOtaRestrictionHints(days)) {
+          const key = `${h.date}:${h.kind}:${h.minStay ?? ''}`;
+          if (seenHint.has(key)) continue;
+          seenHint.add(key);
+          restrictions.push(h);
+        }
+        // First linked channel wins per date (Booking.com channel typically).
+        for (const [date, price] of Object.entries(collectOtaNightlyPrices(days))) {
+          if (nightlyPrices[date] == null) nightlyPrices[date] = price;
+        }
+        for (const [date, price] of Object.entries(collectOtaNightlyPricesFrom(days))) {
+          if (nightlyPricesFrom[date] == null) nightlyPricesFrom[date] = price;
+        }
+        for (const [date, price] of Object.entries(collectOtaNightlyPricesFromOpen(days))) {
+          if (nightlyPricesFromOpen[date] == null) nightlyPricesFromOpen[date] = price;
+        }
+        for (const [date, meta] of Object.entries(collectOtaNightlyPriceMeta(days))) {
+          if (nightlyPriceMeta[date] == null) nightlyPriceMeta[date] = meta;
+        }
+        succeeded += 1;
+      } catch (e) {
+        this.logger.warn(
+          `calendar inventory overlay failed property=${property.id} channel=${channelId}: ${formatZodomusHttpException(e)}`,
+        );
+      }
+    }
+
+    const value = {
+      blockedDays: [...blocked].sort(),
+      restrictions,
+      nightlyPrices,
+      nightlyPricesFrom,
+      nightlyPricesFromOpen,
+      nightlyPriceMeta,
+      otaCurrency,
+      ariUnavailable: attempted > 0 && succeeded === 0,
+    };
+    return value;
+  }
+
+  /**
+   * Ensures calendar ARI fetches are never concurrent and are spaced ≥10s apart
+   * (one linked property per slot). Cache hits skip this gate. `gapOverrideMs`: the snapshot's own pause.
+   */
+  private async runPacedOverlayUpstream<T>(fn: () => Promise<T>, gapOverrideMs?: number): Promise<T> {
     const prev = this.overlayUpstreamGate;
     let release!: () => void;
     this.overlayUpstreamGate = new Promise<void>((resolve) => {
@@ -726,6 +777,7 @@ export class ZodomusSyncService {
     await prev;
     try {
       const gapMs =
+        gapOverrideMs ??
         this.config.get<number>('ZODOMUS_CALENDAR_OVERLAY_GAP_MS') ??
         ZodomusSyncService.OVERLAY_PROPERTY_GAP_MS;
       if (this.lastOverlayUpstreamAt > 0 && gapMs > 0) {

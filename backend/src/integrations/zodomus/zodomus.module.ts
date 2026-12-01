@@ -23,11 +23,14 @@ import { ZodomusMappingService } from './zodomus-mapping.service';
 import { ZodomusAirbnbHostEntity } from './airbnb/airbnb-host.entity';
 import { AirbnbConnectService } from './airbnb/airbnb-connect.service';
 import { AirbnbConnectController } from './airbnb/airbnb-connect.controller';
+import { OtaAriDayEntity } from './ari-snapshot/ota-ari-day.entity';
+import { OtaAriSyncStateEntity } from './ari-snapshot/ota-ari-sync-state.entity';
+import { AriSnapshotService } from './ari-snapshot/ari-snapshot.service';
 
 @Module({
   imports: [
     ConfigModule,
-    TypeOrmModule.forFeature([BookingEntity, PropertyEntity, PropertyChannelListingEntity, ZodomusAirbnbHostEntity]),
+    TypeOrmModule.forFeature([BookingEntity, PropertyEntity, PropertyChannelListingEntity, ZodomusAirbnbHostEntity, OtaAriDayEntity, OtaAriSyncStateEntity]),
     PropertyModule,
     UserModule,
     forwardRef(() => CalendarModule),
@@ -58,6 +61,7 @@ import { AirbnbConnectController } from './airbnb/airbnb-connect.controller';
     ZodomusRatesPushService,
     ZodomusMappingService,
     AirbnbConnectService,
+    AriSnapshotService,
   ],
   exports: [
     ZodomusService,
@@ -66,6 +70,7 @@ import { AirbnbConnectController } from './airbnb/airbnb-connect.controller';
     ZodomusRatesPushService,
     ZodomusMappingService,
     AirbnbConnectService,
+    AriSnapshotService,
   ],
 })
 export class ZodomusModule {}

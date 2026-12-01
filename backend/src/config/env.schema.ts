@@ -99,6 +99,30 @@ const zodomusEnvFields = z.object({
    */
   ZODOMUS_CALENDAR_OVERLAY_GAP_MS: z.coerce.number().int().min(0).max(120_000).default(10_000),
   /**
+   * Stored Booking snapshot: a background job reads Booking (GET /availability) into ota_ari_days and the calendar
+   * reads the table instead of asking Zodomus while the person waits. Off by default (calendar reads Zodomus live,
+   * as before). Needs the migration 1779200000000-ota-ari-snapshot.
+   */
+  ZODOMUS_ARI_SNAPSHOT_ENABLED: z
+    .enum(['true', 'false', '1', '0', 'yes', 'no'])
+    .default('false')
+    .transform((v) => v === 'true' || v === '1' || v === 'yes'),
+  /** Comma-separated RentAI property ids read through the snapshot; empty = every linked property. */
+  ZODOMUS_ARI_SNAPSHOT_PROPERTY_IDS: z.string().default(''),
+  /**
+   * Pause between two snapshot reads (one GET /availability window each), ms. Default 10000 — the same as the
+   * live calendar read; leaves most of ZODOMUS_MAX_REQUESTS_PER_MINUTE to writes, queue polls and webhooks.
+   */
+  ZODOMUS_ARI_SNAPSHOT_GAP_MS: z.coerce.number().int().min(0).max(120_000).default(10_000),
+  /** Near range (refreshed often), days from today. Default 90. */
+  ZODOMUS_ARI_SNAPSHOT_NEAR_DAYS: z.coerce.number().int().min(14).max(180).default(90),
+  /** Whole range kept, days from today. Default 365. */
+  ZODOMUS_ARI_SNAPSHOT_FAR_DAYS: z.coerce.number().int().min(14).max(500).default(365),
+  /** How often the near range is read again, minutes. Default 60. */
+  ZODOMUS_ARI_SNAPSHOT_NEAR_REFRESH_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
+  /** How often the far range is read again, hours. Default 24. */
+  ZODOMUS_ARI_SNAPSHOT_FAR_REFRESH_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+  /**
    * Booking.com promotions («Цены → Скидки»). Off by default: no cron, API answers 503, UI hidden.
    * Deploying the code changes nothing on Booking until this is set to true.
    */

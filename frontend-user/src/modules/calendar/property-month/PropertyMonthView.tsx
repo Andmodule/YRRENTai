@@ -401,10 +401,18 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
                 {t('ariUnavailable')}
               </p>
             ) : null}
+            <AriFreshness
+              fetchedAt={property.otaAriFetchedAt ?? null}
+              pending={Boolean(property.otaAriPending)}
+              refreshing={Boolean(property.otaAriRefreshing)}
+              stale={Boolean(property.otaAriStale)}
+              unavailable={Boolean(property.ariUnavailable)}
+              dateLocale={dateLocale}
+            />
             {basePriceOn && datesAccess.enabled ? (
               <BookingSendStatus job={bookingSend.job} monthFrom={from} monthTo={to} onPick={onRange} />
             ) : null}
-            {unsent.length > 0 && !bookingSend.running ? (
+            {unsent.length > 0 && !bookingSend.running && !property.otaAriRefreshing ? (
               <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
                 <span className="min-w-0 flex-1">
                   <span className="text-amber-600">●</span> {t('unsentBanner', { count: unsent.length })}
@@ -569,4 +577,48 @@ function MonthLoadingNote({ loading, slow }: { loading: string; slow: string }) 
       {isSlow ? <span className="max-w-sm text-sm text-muted-foreground">{slow}</span> : null}
     </div>
   );
+}
+
+/**
+ * Stored Booking snapshot (otaAriFetchedAt / otaAriPending, backend ZODOMUS_ARI_SNAPSHOT_ENABLED): when the
+ * Booking prices and closed nights on this page were read. Nothing when the calendar read Booking live.
+ */
+function AriFreshness({
+  fetchedAt,
+  pending,
+  refreshing,
+  stale,
+  unavailable,
+  dateLocale,
+}: {
+  fetchedAt: string | null;
+  pending: boolean;
+  /** Sent to Booking a moment ago: what Booking has now is read again in ~half a minute. */
+  refreshing: boolean;
+  /** Late for its normal refresh — decided by the server (near range hourly, far range daily). */
+  stale: boolean;
+  unavailable: boolean;
+  dateLocale: ReturnType<typeof useDateLocale>;
+}) {
+  const t = useTranslations('calendar.propertyMonth');
+  if (unavailable) return null;
+  if (refreshing) {
+    return <p className="mb-2 text-xs text-muted-foreground">{t('ariRefreshing')}</p>;
+  }
+  if (pending) {
+    return <p className="mb-2 text-xs text-muted-foreground">{t('ariPending')}</p>;
+  }
+  if (!fetchedAt) return null;
+  const at = new Date(fetchedAt);
+  if (Number.isNaN(at.getTime())) return null;
+  const sameDay = format(at, 'yyyy-MM-dd') === format(new Date(), 'yyyy-MM-dd');
+  const time = format(at, sameDay ? 'HH:mm' : 'd MMM HH:mm', { locale: dateLocale });
+  if (stale) {
+    return (
+      <p className="mb-2 rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+        {t('ariStale', { time })}
+      </p>
+    );
+  }
+  return <p className="mb-2 text-xs text-muted-foreground">{t('ariFreshness', { time })}</p>;
 }
