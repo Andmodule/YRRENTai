@@ -36,6 +36,12 @@ export interface Property {
   otaCurrency?: string | null;
   /** Live ARI fetch failed for all linked channels. */
   ariUnavailable?: boolean;
+  /** Stored Booking snapshot: when the oldest night shown was read from Booking (ISO). */
+  otaAriFetchedAt?: string | null;
+  /** Stored Booking snapshot: some nights are not read from Booking yet. */
+  otaAriPending?: boolean;
+  /** Stored Booking snapshot: just sent to Booking, re-read in ~half a minute. */
+  otaAriRefreshing?: boolean;
 }
 
 export interface Reservation {

@@ -1,4 +1,4 @@
-import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, Repository } from 'typeorm';
 import { addDays, format, parseISO } from 'date-fns';
@@ -7,6 +7,7 @@ import { formatCalendarDayInTimezone } from '../booking/booking-availability.uti
 import { liveOverbookingIds } from './calendar-overbooking.util';
 import { PropertyService } from '../property/property.service';
 import { ZodomusSyncService } from '../integrations/zodomus/zodomus-sync.service';
+import { AriSnapshotService } from '../integrations/zodomus/ari-snapshot/ari-snapshot.service';
 import { resolveOtaChannelCurrency } from '../integrations/zodomus/zodomus-reservation-price.util';
 import { BOOKING_STATUSES_BLOCKING_AVAILABILITY, type BookingStatus as SharedBookingStatus } from '@rentai/shared';
 import type {
@@ -54,6 +55,15 @@ export interface CalendarPropertyDto {
   otaCurrency?: string | null;
   /** Live ARI fetch failed for all linked channels. */
   ariUnavailable?: boolean;
+  /**
+   * Stored Booking snapshot (ZODOMUS_ARI_SNAPSHOT_ENABLED): when the oldest night shown was read from Booking
+   * (ISO). Absent when the calendar read Zodomus live.
+   */
+  otaAriFetchedAt?: string | null;
+  /** Stored snapshot: some nights of the window are not read from Booking yet. */
+  otaAriPending?: boolean;
+  /** Stored snapshot: RentAI just wrote to Booking; the re-read is still to come (~half a minute). */
+  otaAriRefreshing?: boolean;
 }
 
 export type CalendarBookingStatus = 'confirmed' | 'pending' | 'cleaning' | 'blocked' | 'cancelled';
@@ -101,6 +111,9 @@ export class CalendarService {
     private readonly propertyService: PropertyService,
     @Inject(forwardRef(() => ZodomusSyncService))
     private readonly zodomusSync: ZodomusSyncService,
+    @Optional()
+    @Inject(forwardRef(() => AriSnapshotService))
+    private readonly ariSnapshot?: AriSnapshotService,
   ) {}
 
   async getCalendarData(
@@ -219,8 +232,25 @@ export class CalendarService {
         ariUnavailable: boolean;
       }
     >();
-    if (linked.length > 0) {
-      for (const p of linked) {
+    /** Stored Booking snapshot: one database read for all of them, no Zodomus call while the person waits. */
+    const stored = this.ariSnapshot
+      ? linked.filter((p) => this.ariSnapshot!.enabledFor(p))
+      : [];
+    const storedMeta = new Map<string, { fetchedAt: string | null; pending: boolean; refreshing: boolean }>();
+    if (stored.length > 0) {
+      try {
+        const got = await this.ariSnapshot!.readOverlays(stored, fromYmd, availabilityDateToExclusive);
+        for (const [id, v] of got) {
+          overlayByPropertyId.set(id, v.overlay);
+          storedMeta.set(id, { fetchedAt: v.fetchedAt, pending: v.pending, refreshing: v.refreshing });
+        }
+      } catch (e) {
+        this.logger.warn(`calendar stored Booking snapshot read failed: ${String(e)}`);
+      }
+    }
+    const live = linked.filter((p) => !storedMeta.has(p.id));
+    if (live.length > 0) {
+      for (const p of live) {
         try {
           const overlay = await this.zodomusSync.getInventoryOverlayForProperty(
             p,
@@ -267,6 +297,12 @@ export class CalendarService {
         dto.otaNightlyPriceMeta = overlay.nightlyPriceMeta;
         dto.otaCurrency = overlay.otaCurrency;
         dto.ariUnavailable = overlay.ariUnavailable;
+        const meta = storedMeta.get(p.id);
+        if (meta) {
+          dto.otaAriFetchedAt = meta.fetchedAt;
+          dto.otaAriPending = meta.pending;
+          dto.otaAriRefreshing = meta.refreshing;
+        }
       }
 
       return dto;

@@ -1,4 +1,6 @@
 import { Inject, Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { ZODOMUS_ARI_WRITTEN, type ZodomusAriWrittenEvent } from './zodomus-ari-events';
 import { ZODOMUS_CLIENT } from './zodomus.tokens';
 import { ZodomusClient } from './zodomus.client';
 import type {
@@ -24,7 +26,20 @@ export class ZodomusService {
   constructor(
     @Optional() @Inject(ZODOMUS_CLIENT)
     private readonly client: ZodomusClient | null,
+    @Optional()
+    private readonly events?: EventEmitter2,
   ) {}
+
+  /** Tells listeners (the stored Booking snapshot) that a channel write succeeded. Never throws. */
+  private written(channelId: number, propertyId: unknown, lastNight?: string | null): void {
+    if (!this.events || typeof propertyId !== 'string' || !propertyId.trim()) return;
+    try {
+      const e: ZodomusAriWrittenEvent = { channelId: Number(channelId), externalPropertyId: propertyId.trim(), lastNight };
+      this.events.emit(ZODOMUS_ARI_WRITTEN, e);
+    } catch (err) {
+      this.logger.debug(`ari-written event failed: ${String(err)}`);
+    }
+  }
 
   get isEnabled(): boolean {
     return this.client !== null;
@@ -170,6 +185,7 @@ export class ZodomusService {
       dateTo,
       availability,
     });
+    this.written(channelId, propertyId, dateTo);
   }
 
   /**
@@ -197,6 +213,11 @@ export class ZodomusService {
         availability: s.availability,
       })),
     });
+    this.written(
+      channelId,
+      propertyId,
+      segments.reduce((m, s) => (s.dateTo > m ? s.dateTo : m), segments[0]!.dateTo),
+    );
   }
 
   /**
@@ -226,7 +247,7 @@ export class ZodomusService {
     if (params.priceSingle != null && String(params.priceSingle).trim() !== '') {
       prices.priceSingle = String(params.priceSingle);
     }
-    return this.ensureEnabled().post('/rates', {
+    const res = await this.ensureEnabled().post('/rates', {
       channelId: params.channelId,
       propertyId: params.propertyId,
       roomId: params.roomId,
@@ -237,6 +258,8 @@ export class ZodomusService {
       prices,
       ...(params.closed != null ? { closed: params.closed ? '1' : '0' } : {}),
     });
+    this.written(params.channelId, params.propertyId, params.dateToExclusive);
+    return res;
   }
 
   /** POST /property-cancellation — cancel property mapping (required before remapping rooms/rates). */
@@ -316,7 +339,9 @@ export class ZodomusService {
 
   /** POST /promotions — create a Booking promotion; the new id comes back in `status.promotionId`. */
   async createPromotion(body: Record<string, unknown>): Promise<unknown> {
-    return this.ensureEnabled().post('/promotions', body);
+    const res = await this.ensureEnabled().post('/promotions', body);
+    this.written(Number(body.channelId), body.propertyId);
+    return res;
   }
 
   /** POST /activate-promotion — reactivate a deactivated promotion (ids as query params per Zodomus docs). */
@@ -330,18 +355,20 @@ export class ZodomusService {
   }
 
   /** Zodomus documents query params for these two; the same values also go in the body for tolerance. */
-  private postPromotionAction(
+  private async postPromotionAction(
     path: string,
     channelId: number,
     propertyId: string,
     promotionId: string,
   ): Promise<unknown> {
     const ids = { channelId: String(channelId), propertyId: propertyId.trim(), promotionId: promotionId.trim() };
-    return this.ensureEnabled().post(`${path}?${new URLSearchParams(ids).toString()}`, {
+    const res = await this.ensureEnabled().post(`${path}?${new URLSearchParams(ids).toString()}`, {
       channelId,
       propertyId: ids.propertyId,
       promotionId: ids.promotionId,
     });
+    this.written(channelId, ids.propertyId);
+    return res;
   }
 
   /** Allowlisted CRM api-ref explorer — raw GET passthrough. */
