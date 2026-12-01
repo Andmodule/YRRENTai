@@ -35,6 +35,11 @@ export type AriSnapshotTimings = {
 
 export type AriRefreshJob = { propertyId: string; scope: 'near' | 'far' };
 
+/** Stored as numeric(12,2): round the same way before storing and comparing, or every read looks «changed». */
+export function price2(v: number | null | undefined): number | null {
+  return v == null || !Number.isFinite(v) ? null : Math.round(v * 100) / 100;
+}
+
 /** Nights [from, toExclusive). */
 export function nightsOf(from: string, toExclusive: string): string[] {
   const out: string[] = [];
@@ -66,9 +71,9 @@ export function overlayToDayRows(
       propertyId,
       date,
       blocked: blocked.has(date),
-      price: overlay.nightlyPrices[date] ?? null,
-      priceFrom: overlay.nightlyPricesFrom[date] ?? null,
-      priceFromOpen: overlay.nightlyPricesFromOpen[date] ?? null,
+      price: price2(overlay.nightlyPrices[date]),
+      priceFrom: price2(overlay.nightlyPricesFrom[date]),
+      priceFromOpen: price2(overlay.nightlyPricesFromOpen[date]),
       rateId: meta?.rateId ?? null,
       rateName: meta?.rateName ?? null,
       restrictions: hintsByDate.get(date) ?? [],
@@ -93,7 +98,8 @@ export function dayRowsToOverlay(rows: readonly AriDayRow[]): Omit<CalendarOverl
     if (r.price != null) nightlyPrices[r.date] = r.price;
     if (r.priceFrom != null) nightlyPricesFrom[r.date] = r.priceFrom;
     if (r.priceFromOpen != null) nightlyPricesFromOpen[r.date] = r.priceFromOpen;
-    if (r.rateId != null || r.rateName != null) nightlyPriceMeta[r.date] = { rateId: r.rateId, rateName: r.rateName };
+    // As the live read: a rate for every night with a price above 0, even when its id / name is unknown.
+    if (r.price != null && r.price > 0) nightlyPriceMeta[r.date] = { rateId: r.rateId, rateName: r.rateName };
     if (otaCurrency == null && r.currency) otaCurrency = r.currency;
   }
   return {

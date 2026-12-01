@@ -42,6 +42,8 @@ export interface Property {
   otaAriPending?: boolean;
   /** Stored Booking snapshot: just sent to Booking, re-read in ~half a minute. */
   otaAriRefreshing?: boolean;
+  /** Stored Booking snapshot: late for its normal refresh (Booking / Zodomus keeps failing). */
+  otaAriStale?: boolean;
 }
 
 export interface Reservation {

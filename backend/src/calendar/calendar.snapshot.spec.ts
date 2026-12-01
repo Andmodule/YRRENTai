@@ -49,6 +49,7 @@ function setup(opts: { snapshotFor?: string[]; withSnapshot?: boolean; readFails
           fetchedAt: '2026-12-01T09:00:00.000Z',
           pending: false,
           refreshing: true,
+          stale: true,
         },
       ]),
     );
@@ -78,6 +79,7 @@ describe('CalendarService.getCalendarData with the Booking snapshot', () => {
       otaAriFetchedAt: '2026-12-01T09:00:00.000Z',
       otaAriPending: false,
       otaAriRefreshing: true,
+      otaAriStale: true,
     });
     expect(byId.get('live')).toMatchObject({ otaNightlyPrices: { '2026-12-01': 111 } });
     expect(byId.get('live')!.otaAriFetchedAt).toBeUndefined();

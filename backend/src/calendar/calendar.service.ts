@@ -64,6 +64,8 @@ export interface CalendarPropertyDto {
   otaAriPending?: boolean;
   /** Stored snapshot: RentAI just wrote to Booking; the re-read is still to come (~half a minute). */
   otaAriRefreshing?: boolean;
+  /** Stored snapshot: the nights shown are late for their normal refresh (Booking / Zodomus keeps failing). */
+  otaAriStale?: boolean;
 }
 
 export type CalendarBookingStatus = 'confirmed' | 'pending' | 'cleaning' | 'blocked' | 'cancelled';
@@ -236,13 +238,16 @@ export class CalendarService {
     const stored = this.ariSnapshot
       ? linked.filter((p) => this.ariSnapshot!.enabledFor(p))
       : [];
-    const storedMeta = new Map<string, { fetchedAt: string | null; pending: boolean; refreshing: boolean }>();
+    const storedMeta = new Map<
+      string,
+      { fetchedAt: string | null; pending: boolean; refreshing: boolean; stale: boolean }
+    >();
     if (stored.length > 0) {
       try {
         const got = await this.ariSnapshot!.readOverlays(stored, fromYmd, availabilityDateToExclusive);
         for (const [id, v] of got) {
           overlayByPropertyId.set(id, v.overlay);
-          storedMeta.set(id, { fetchedAt: v.fetchedAt, pending: v.pending, refreshing: v.refreshing });
+          storedMeta.set(id, { fetchedAt: v.fetchedAt, pending: v.pending, refreshing: v.refreshing, stale: v.stale });
         }
       } catch (e) {
         this.logger.warn(`calendar stored Booking snapshot read failed: ${String(e)}`);
@@ -302,6 +307,7 @@ export class CalendarService {
           dto.otaAriFetchedAt = meta.fetchedAt;
           dto.otaAriPending = meta.pending;
           dto.otaAriRefreshing = meta.refreshing;
+          dto.otaAriStale = meta.stale;
         }
       }
 

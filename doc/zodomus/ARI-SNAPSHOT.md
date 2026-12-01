@@ -17,12 +17,14 @@ restart started over.
   - far range — … today + 365 days — every 24 h;
   - after RentAI writes to Booking for a property (POST /rates, /availability, /availability-multiple,
     promotions — event `zodomus.ari.written` from `ZodomusService`): its near range, 15 s after the last write;
-  - one GET /availability window (≤ 28 nights) per read, `ZODOMUS_ARI_SNAPSHOT_GAP_MS` (3 s) apart, through the
+  - one GET /availability window (≤ 28 nights) per read, `ZODOMUS_ARI_SNAPSHOT_GAP_MS` (10 s, as the live read) apart, through the
     same one-at-a-time gate as the live overlay and the client limiter (`ZODOMUS_MAX_REQUESTS_PER_MINUTE`);
-  - a failed read keeps what is stored and retries after 5, 10, 20 … min (max 2 h).
+  - a failed read keeps what is stored and retries after 5, 10, 20 … min (max 2 h);
+  - a Booking listing Zodomus sync has put on hold (`zodomusSyncBlockedUntil`) is skipped until released.
 - **Calendar** (`CalendarService.getCalendarData`) reads the table for covered properties — one query, no Zodomus
-  call — and the rest live, as before. Extra fields: `otaAriFetchedAt` (oldest read shown), `otaAriPending` (not
-  read yet), `otaAriRefreshing` (just sent to Booking, re-read coming). After a read that changed something the
+  call — and the rest live, as before. Nights before yesterday are not shown (as live). Extra fields:
+  `otaAriFetchedAt` (oldest read shown), `otaAriPending` (not read yet), `otaAriRefreshing` (just sent to Booking,
+  re-read coming; at most 5 min), `otaAriStale` (late by 2× its normal refresh, or the last read failed). After a read that changed something the
   calendar gets `calendar.changed` over the WebSocket and reloads itself.
 - **Only reads.** Nothing is sent to Booking from here. Airbnb is not read (as before).
 
@@ -33,7 +35,7 @@ Per property: near = 4 reads/h (+ room-rates, cached 6 h), far = ~10 reads/day.
 | Properties | Near, per hour | Average |
 |---|---|---|
 | 5 | 20 | 1 read / 3 min |
-| 50 | 200 | 1 read / 18 s |
+| 50 | 200 | 1 read / 18 s (a pass takes ~33 min at 10 s) |
 
 Today, without the snapshot, each cold calendar open costs 1–3 reads per property at once.
 
@@ -73,14 +75,22 @@ INSERT INTO migrations ("timestamp", "name") VALUES (1779200000000, 'OtaAriSnaps
 
 2. Render → Environment: `ZODOMUS_ARI_SNAPSHOT_ENABLED=true` (optionally `ZODOMUS_ARI_SNAPSHOT_PROPERTY_IDS=<uuid>`
    to start with one property). Redeploy.
-3. Logs: `Booking snapshot on: near 90 d, far 365 d, gap 3000 ms`, then no `Booking snapshot … property=` warnings.
-   First full read of 5 properties: ~1 min near, ~3 min far.
+3. Logs: `Booking snapshot on: near 90 d, far 365 d, gap 10000 ms`, then no `Booking snapshot … property=` warnings.
+   First full read of 5 properties: ~4 min near, ~9 min far.
 4. Check:
 
 ```sql
 SELECT "propertyId", "nearFetchedAt", "farFetchedAt", "failCount", "lastError" FROM ota_ari_sync_state;
 SELECT "propertyId", count(*), min(date), max(date), max("fetchedAt") FROM ota_ari_days GROUP BY 1;
 ```
+
+## Re-read one property now
+
+```sql
+UPDATE ota_ari_sync_state SET "dirtyAt" = now() - interval '1 minute' WHERE "propertyId" = '<uuid>';
+```
+
+It is read at the next run (≤ 30 s), before anything else.
 
 ## Turn off
 

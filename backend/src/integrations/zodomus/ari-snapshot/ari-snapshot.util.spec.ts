@@ -6,6 +6,7 @@ import {
   overlayToDayRows,
   parseIdList,
   pickDueJobs,
+  price2,
   type AriDayRow,
   type AriSyncState,
 } from './ari-snapshot.util';
@@ -77,6 +78,26 @@ describe('overlayToDayRows / dayRowsToOverlay', () => {
     const back = dayRowsToOverlay([...rows].reverse());
     const { ariUnavailable: _ignored, ...rest } = ov;
     expect(back).toEqual(rest);
+  });
+
+  it('rate of the night as the live read: for every price above 0, also with unknown id / name; none for 0', () => {
+    const rows = overlayToDayRows(
+      'p1',
+      '2026-12-01',
+      '2026-12-03',
+      overlay({ nightlyPrices: { '2026-12-01': 400, '2026-12-02': 0 } }),
+      AT,
+    );
+    expect(dayRowsToOverlay(rows).nightlyPriceMeta).toEqual({ '2026-12-01': { rateId: null, rateName: null } });
+  });
+
+  it('rounds prices to cents (numeric(12,2)), so a re-read of the same price is not a change', () => {
+    const rows = overlayToDayRows('p1', '2026-12-01', '2026-12-02', overlay({ nightlyPrices: { '2026-12-01': 10.005 } }), AT);
+    expect(price2(10.004)).toBe(10);
+    expect(rows[0]!.price).toBe(price2(10.005));
+    expect(dayRowsChanged(rows, rows.map((r) => ({ ...r })))).toBe(false);
+    expect(price2(null)).toBeNull();
+    expect(price2(Number.NaN)).toBeNull();
   });
 
   it('gives an empty overlay for no rows', () => {

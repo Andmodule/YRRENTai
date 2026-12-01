@@ -35,6 +35,11 @@ function matches(row: Record<string, unknown>, where: Record<string, unknown>): 
       }
       case 'lessThan':
         return val < (opValue(cond) as string);
+      case 'lessThanOrEqual': {
+        const lim = opValue(cond) as unknown;
+        if (val == null) return false;
+        return lim instanceof Date ? new Date(val as unknown as Date).getTime() <= lim.getTime() : val <= (lim as string);
+      }
       default:
         return val === cond;
     }
@@ -57,8 +62,11 @@ function memRepo<T extends Record<string, unknown>>(key: (r: T) => string) {
       rows.set(key(v), { ...v });
       return v;
     }),
-    upsert: jest.fn(async (list: T[]) => {
-      for (const v of list) rows.set(key(v), { ...v });
+    upsert: jest.fn(async (list: T[] | T) => {
+      for (const v of Array.isArray(list) ? list : [list]) rows.set(key(v), { ...(rows.get(key(v)) ?? {}), ...v } as T);
+    }),
+    update: jest.fn(async (where: Record<string, unknown>, set: Partial<T>) => {
+      for (const [k, r] of [...rows]) if (matches(r, where)) rows.set(k, { ...r, ...set });
     }),
     delete: jest.fn(async (where: Record<string, unknown>) => {
       for (const [k, r] of [...rows]) if (matches(r, where)) rows.delete(k);
@@ -102,7 +110,7 @@ function setup(env: Record<string, unknown> = {}) {
   const properties = [prop('p1'), prop('p2'), prop('unlinked', false)];
   const propertyService = {
     findAllWithZodomus: jest.fn(async () => properties),
-    findByZodomusPropertyId: jest.fn(async (ext: string) => properties.find((p) => `ext-${p.id}` === ext) ?? null),
+    getExternalListingIdForZodomusChannel: jest.fn((p: PropertyEntity) => (p.id === 'p3' ? 'ext-p1' : `ext-${p.id}`)),
   } as unknown as PropertyService;
   const emitCalendarChanged = jest.fn();
   const gateway = { emitCalendarChanged } as unknown as CalendarGateway;
@@ -222,6 +230,32 @@ describe('AriSnapshotService.refresh', () => {
     expect(t.states.rows.get('p1')).toMatchObject({ failCount: 1 });
   });
 
+  it('a re-read after a write tells the page even when nothing changed (it waits on it)', async () => {
+    const t = setup();
+    await t.svc.refresh(prop('p1'), { propertyId: 'p1', scope: 'near' });
+    t.emitCalendarChanged.mockClear();
+    t.states.rows.set('p1', { ...t.states.rows.get('p1')!, dirtyAt: new Date(NOW.getTime() - 20_000) });
+    const r = await t.svc.refresh(prop('p1'), { propertyId: 'p1', scope: 'near' });
+    expect(r.changed).toBe(false);
+    expect(t.emitCalendarChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('a database error while storing is recorded as a failure (backoff), not retried every run', async () => {
+    const t = setup();
+    t.days.upsert.mockRejectedValueOnce(new Error('db write failed'));
+    const r = await t.svc.refresh(prop('p1'), { propertyId: 'p1', scope: 'near' });
+    expect(r.ok).toBe(false);
+    expect(t.fetchOverlayWindowPaced).toHaveBeenCalledTimes(1);
+    expect(t.states.rows.get('p1')).toMatchObject({ failCount: 1 });
+  });
+
+  it('prices are stored rounded to cents', async () => {
+    const t = setup();
+    t.fetchOverlayWindowPaced.mockResolvedValueOnce(ov({ nightlyPrices: { '2026-11-30': 499.999 } }));
+    await t.svc.refresh(prop('p1'), { propertyId: 'p1', scope: 'near' });
+    expect(t.days.rows.get('p1:2026-11-30')!.price).toBe(500);
+  });
+
   it('a property without a readable channel is a failure (null overlay)', async () => {
     const t = setup();
     t.fetchOverlayWindowPaced.mockResolvedValueOnce(null as never);
@@ -306,9 +340,16 @@ describe('AriSnapshotService — writes to Booking', () => {
     expect(t.states.rows.size).toBe(0);
   });
 
+  it('every property behind the same Booking id is marked (rooms of one Booking property)', async () => {
+    const t = setup();
+    t.properties.push(prop('p3'));
+    await t.svc.onAriWritten({ channelId: 1, externalPropertyId: 'ext-p1' });
+    expect([...t.states.rows.keys()].sort()).toEqual(['p1', 'p3']);
+  });
+
   it('a lookup error is swallowed (the write itself already succeeded)', async () => {
     const t = setup();
-    (t.propertyService.findByZodomusPropertyId as jest.Mock).mockRejectedValueOnce(new Error('db down'));
+    (t.propertyService.findAllWithZodomus as jest.Mock).mockRejectedValueOnce(new Error('db down'));
     await expect(t.svc.onAriWritten({ channelId: 1, externalPropertyId: 'ext-p1' })).resolves.toBeUndefined();
   });
 });
@@ -337,6 +378,27 @@ describe('AriSnapshotService.tick', () => {
     expect(t.states.rows.get('p1')).toMatchObject({ failCount: 1 });
   });
 
+  it('a listing Zodomus put on hold is skipped; released or expired hold is read', async () => {
+    const t = setup({ ZODOMUS_ARI_SNAPSHOT_NEAR_DAYS: 20, ZODOMUS_ARI_SNAPSHOT_FAR_DAYS: 20 });
+    const hold = (until: Date | null) => [{ otaPlatform: { zodomusChannelId: 1 }, zodomusSyncBlockedUntil: until }];
+    (t.properties[0] as unknown as { channelListings: unknown }).channelListings = hold(new Date(NOW.getTime() + 3_600_000));
+    (t.properties[1] as unknown as { channelListings: unknown }).channelListings = hold(new Date(NOW.getTime() - 1));
+    await t.svc.tick();
+    expect(t.fetchOverlayWindowPaced.mock.calls.map((c) => (c[0] as PropertyEntity).id)).toEqual(['p2']);
+  });
+
+  it('if even the state cannot be saved, the property waits 5 min in memory instead of being re-read every run', async () => {
+    const t = setup({ ZODOMUS_ARI_SNAPSHOT_NEAR_DAYS: 20, ZODOMUS_ARI_SNAPSHOT_FAR_DAYS: 20 });
+    t.states.upsert.mockImplementation(async () => {
+      throw new Error('db down');
+    });
+    await t.svc.tick();
+    const first = t.fetchOverlayWindowPaced.mock.calls.length;
+    expect(first).toBe(2); // p1 and p2 once each
+    await t.svc.tick();
+    expect(t.fetchOverlayWindowPaced.mock.calls.length).toBe(first);
+  });
+
   it('never runs twice at once', async () => {
     const t = setup({ ZODOMUS_ARI_SNAPSHOT_NEAR_DAYS: 20, ZODOMUS_ARI_SNAPSHOT_FAR_DAYS: 20 });
     await Promise.all([t.svc.tick(), t.svc.tick()]);
@@ -356,6 +418,7 @@ describe('AriSnapshotService.tick', () => {
 describe('AriSnapshotService.readOverlays', () => {
   it('returns the stored nights as the calendar overlay with the oldest read time', async () => {
     const t = setup({ ZODOMUS_ARI_SNAPSHOT_FAR_DAYS: 20, ZODOMUS_ARI_SNAPSHOT_NEAR_DAYS: 20 });
+    t.states.rows.set('p1', { propertyId: 'p1', failCount: 0, nearFetchedAt: new Date('2026-12-01T09:00:00Z') });
     t.days.rows.set('p1:2026-12-01', {
       propertyId: 'p1',
       date: '2026-12-01',
@@ -393,6 +456,7 @@ describe('AriSnapshotService.readOverlays', () => {
       fetchedAt: '2026-12-01T09:00:00.000Z',
       pending: false,
       refreshing: false,
+      stale: false,
     });
   });
 
@@ -406,12 +470,55 @@ describe('AriSnapshotService.readOverlays', () => {
     expect((await t.svc.readOverlays([prop('p1')], '2027-02-01', '2027-02-10')).get('p1')!.pending).toBe(false);
   });
 
-  it('«refreshing» while a write to Booking waits for its re-read', async () => {
+  it('«refreshing» while a write to Booking waits for its re-read — not when reads fail, not past 5 min', async () => {
     const t = setup();
-    t.states.rows.set('p1', { propertyId: 'p1', failCount: 0, dirtyAt: NOW });
-    expect((await t.svc.readOverlays([prop('p1')], '2026-12-01', '2026-12-02')).get('p1')!.refreshing).toBe(true);
-    t.states.rows.set('p1', { propertyId: 'p1', failCount: 0, dirtyAt: null });
-    expect((await t.svc.readOverlays([prop('p1')], '2026-12-01', '2026-12-02')).get('p1')!.refreshing).toBe(false);
+    const refreshing = async (st: Record<string, unknown>) => {
+      t.states.rows.set('p1', { propertyId: 'p1', failCount: 0, ...st });
+      return (await t.svc.readOverlays([prop('p1')], '2026-12-01', '2026-12-02')).get('p1')!.refreshing;
+    };
+    expect(await refreshing({ dirtyAt: NOW })).toBe(true);
+    expect(await refreshing({ dirtyAt: null })).toBe(false);
+    expect(await refreshing({ dirtyAt: NOW, failCount: 1 })).toBe(false);
+    expect(await refreshing({ dirtyAt: new Date(NOW.getTime() - 6 * 60_000) })).toBe(false);
+  });
+
+  it('nights before yesterday are not shown and do not age the read time (as the live read)', async () => {
+    const t = setup();
+    t.states.rows.set('p1', { propertyId: 'p1', failCount: 0, nearFetchedAt: NOW });
+    const row = (date: string, at: string, price: number) => ({
+      propertyId: 'p1',
+      date,
+      blocked: false,
+      price,
+      restrictions: [],
+      currency: 'PLN',
+      fetchedAt: new Date(at),
+    });
+    t.days.rows.set('p1:2026-11-20', row('2026-11-20', '2026-11-19T09:00:00Z', 300));
+    t.days.rows.set('p1:2026-11-30', row('2026-11-30', '2026-12-01T09:00:00Z', 310));
+    t.days.rows.set('p1:2026-12-01', row('2026-12-01', '2026-12-01T09:30:00Z', 320));
+    const got = (await t.svc.readOverlays([prop('p1')], '2026-11-01', '2026-12-02')).get('p1')!;
+    expect(got.overlay.nightlyPrices).toEqual({ '2026-11-30': 310, '2026-12-01': 320 });
+    expect(got.fetchedAt).toBe('2026-12-01T09:00:00.000Z');
+    expect(got.stale).toBe(false);
+  });
+
+  it('«stale» by the refresh of the part shown: near late > 2 h, far late > 48 h', async () => {
+    const t = setup({ ZODOMUS_ARI_SNAPSHOT_NEAR_DAYS: 20, ZODOMUS_ARI_SNAPSHOT_FAR_DAYS: 40 });
+    const at = (h: number) => new Date(NOW.getTime() - h * 3_600_000);
+    const put = (date: string) =>
+      t.days.rows.set(`p1:${date}`, { propertyId: 'p1', date, blocked: false, price: 1, restrictions: [], fetchedAt: NOW });
+    put('2026-12-05'); // near
+    put('2026-12-30'); // far (near ends 2026-12-21)
+    const stale = async (st: Record<string, unknown>, from: string, to: string) => {
+      t.states.rows.set('p1', { propertyId: 'p1', failCount: 0, ...st });
+      return (await t.svc.readOverlays([prop('p1')], from, to)).get('p1')!.stale;
+    };
+    expect(await stale({ nearFetchedAt: at(1.5), farFetchedAt: at(30) }, '2026-12-01', '2026-12-10')).toBe(false);
+    expect(await stale({ nearFetchedAt: at(3), farFetchedAt: at(30) }, '2026-12-01', '2026-12-10')).toBe(true);
+    expect(await stale({ nearFetchedAt: at(3), farFetchedAt: at(30) }, '2026-12-25', '2027-01-05')).toBe(false);
+    expect(await stale({ nearFetchedAt: at(1), farFetchedAt: at(50) }, '2026-12-25', '2027-01-05')).toBe(true);
+    expect(await stale({ nearFetchedAt: at(1), failCount: 1 }, '2026-12-01', '2026-12-10')).toBe(true);
   });
 
   it('nothing stored and the last reads failed → «Booking не ответил», not «loading»', async () => {
@@ -438,6 +545,7 @@ describe('AriSnapshotService.readOverlays', () => {
     expect(got.overlay.ariUnavailable).toBe(false);
     expect(got.overlay.nightlyPrices).toEqual({ '2026-12-01': 400 });
     expect(got.fetchedAt).toBe('2026-11-30T09:00:00.000Z');
+    expect(got.stale).toBe(true);
   });
 
   it('several properties in one read; an empty list or range asks nothing', async () => {

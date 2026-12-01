@@ -405,6 +405,7 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
               fetchedAt={property.otaAriFetchedAt ?? null}
               pending={Boolean(property.otaAriPending)}
               refreshing={Boolean(property.otaAriRefreshing)}
+              stale={Boolean(property.otaAriStale)}
               unavailable={Boolean(property.ariUnavailable)}
               dateLocale={dateLocale}
             />
@@ -578,9 +579,6 @@ function MonthLoadingNote({ loading, slow }: { loading: string; slow: string }) 
   );
 }
 
-/** Over this age the stored Booking data is shown as «давно не обновлялись» (normal refresh: hourly). */
-const ARI_STALE_MS = 3 * 60 * 60 * 1000;
-
 /**
  * Stored Booking snapshot (otaAriFetchedAt / otaAriPending, backend ZODOMUS_ARI_SNAPSHOT_ENABLED): when the
  * Booking prices and closed nights on this page were read. Nothing when the calendar read Booking live.
@@ -589,6 +587,7 @@ function AriFreshness({
   fetchedAt,
   pending,
   refreshing,
+  stale,
   unavailable,
   dateLocale,
 }: {
@@ -596,6 +595,8 @@ function AriFreshness({
   pending: boolean;
   /** Sent to Booking a moment ago: what Booking has now is read again in ~half a minute. */
   refreshing: boolean;
+  /** Late for its normal refresh — decided by the server (near range hourly, far range daily). */
+  stale: boolean;
   unavailable: boolean;
   dateLocale: ReturnType<typeof useDateLocale>;
 }) {
@@ -612,7 +613,7 @@ function AriFreshness({
   if (Number.isNaN(at.getTime())) return null;
   const sameDay = format(at, 'yyyy-MM-dd') === format(new Date(), 'yyyy-MM-dd');
   const time = format(at, sameDay ? 'HH:mm' : 'd MMM HH:mm', { locale: dateLocale });
-  if (Date.now() - at.getTime() > ARI_STALE_MS) {
+  if (stale) {
     return (
       <p className="mb-2 rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
         {t('ariStale', { time })}

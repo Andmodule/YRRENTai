@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, In, LessThan, Repository } from 'typeorm';
+import { Between, In, LessThan, LessThanOrEqual, Repository } from 'typeorm';
 import type { PropertyEntity } from '../../../property/entities/property.entity';
 import { PropertyService } from '../../../property/property.service';
 import { CalendarGateway } from '../../../calendar/calendar.gateway';
@@ -18,6 +18,7 @@ import { OtaAriSyncStateEntity } from './ota-ari-sync-state.entity';
 import {
   dayRowsChanged,
   dayRowsToOverlay,
+  failureBackoffMs,
   nightsOf,
   overlayToDayRows,
   parseIdList,
@@ -41,12 +42,14 @@ function num(v: unknown, fallback: number): number {
 /** What the calendar gets for one property from the stored snapshot. */
 export type StoredOverlay = {
   overlay: CalendarOverlayValue;
-  /** Oldest read among the nights shown (ISO), null when nothing is stored for the range. */
+  /** Oldest read among the nights shown from yesterday on (ISO), null when nothing is stored for them. */
   fetchedAt: string | null;
   /** Some nights the snapshot should hold are not read yet (new property, first run). */
   pending: boolean;
   /** RentAI just wrote to Booking for this property and the re-read has not finished yet. */
   refreshing: boolean;
+  /** The nights shown are older than their normal refresh allows (Booking / Zodomus keeps failing). */
+  stale: boolean;
 };
 
 /**
@@ -74,11 +77,18 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
   private running = false;
   private stopped = false;
   private lastCleanupDay: string | null = null;
+  /** Properties whose state could not even be saved: skipped until this time (no Zodomus read every run). */
+  private readonly memBackoffUntil = new Map<string, number>();
+  /** Linked properties, briefly cached: a «send to Booking» is a burst of writes, each one an event. */
+  private linkedCache: { at: number; list: PropertyEntity[] } | null = null;
 
   static readonly TICK_MS = 30_000;
   static readonly DIRTY_DELAY_MS = 15_000;
+  /** After this long a write's re-read is no longer shown as «сверяем» (it failed; the banner comes back). */
+  static readonly REFRESHING_MAX_MS = 5 * 60_000;
   /** Stored nights older than this are dropped once a day. */
   static readonly KEEP_PAST_DAYS = 60;
+  static readonly LINKED_CACHE_MS = 60_000;
 
   constructor(
     private readonly zodomus: ZodomusService,
@@ -112,7 +122,7 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
   }
 
   private get gapMs(): number {
-    return Math.max(0, num(this.config.get('ZODOMUS_ARI_SNAPSHOT_GAP_MS'), 3_000));
+    return Math.max(0, num(this.config.get('ZODOMUS_ARI_SNAPSHOT_GAP_MS'), 10_000));
   }
 
   private get timings(): AriSnapshotTimings {
@@ -157,6 +167,25 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
     this.soonTimer = null;
   }
 
+  /** A Booking listing Zodomus sync has put on hold (repeated channel errors): not read until it is released. */
+  private isOnHold(property: PropertyEntity, now: number): boolean {
+    const rows = (property.channelListings ?? []).filter(
+      (l) => l.otaPlatform?.zodomusChannelId != null && l.otaPlatform.zodomusChannelId !== AIRBNB_CHANNEL_ID,
+    );
+    if (rows.length === 0) return false;
+    return rows.every((l) => l.zodomusSyncBlockedUntil != null && new Date(l.zodomusSyncBlockedUntil).getTime() > now);
+  }
+
+  private async linkedProperties(): Promise<PropertyEntity[]> {
+    const now = Date.now();
+    if (this.linkedCache && now - this.linkedCache.at < AriSnapshotService.LINKED_CACHE_MS) {
+      return this.linkedCache.list;
+    }
+    const list = (await this.propertyService.findAllWithZodomus()).filter((p) => this.enabledFor(p));
+    this.linkedCache = { at: now, list };
+    return list;
+  }
+
   /**
    * One background run: reads whatever is due, one job at a time, re-checking what is due after each job so a
    * fresh write to Booking jumps ahead of a long far-range pass. Never two runs at once.
@@ -165,18 +194,26 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
     if (this.running || this.stopped || !this.enabled) return;
     this.running = true;
     try {
-      const properties = (await this.propertyService.findAllWithZodomus()).filter((p) => this.enabledFor(p));
+      this.linkedCache = null;
+      const now = Date.now();
+      const properties = (await this.linkedProperties()).filter((p) => !this.isOnHold(p, now));
       const byId = new Map(properties.map((p) => [p.id, p]));
-      const ids = [...byId.keys()];
       await this.cleanupOnceADay();
       // Each job is a few reads at most; the cap only stops a runaway loop.
-      for (let guard = 0; guard < ids.length * 3 + 5 && !this.stopped && this.enabled; guard++) {
+      for (let guard = 0; guard < byId.size * 3 + 5 && !this.stopped && this.enabled; guard++) {
+        const ids = [...byId.keys()].filter((id) => (this.memBackoffUntil.get(id) ?? 0) <= Date.now());
         const states = await this.loadStates(ids);
         const job = pickDueJobs(ids, states, Date.now(), this.timings)[0];
         if (!job) break;
-        const p = byId.get(job.propertyId);
-        if (!p) break;
-        await this.refresh(p, job);
+        const p = byId.get(job.propertyId)!;
+        try {
+          await this.refresh(p, job);
+          this.memBackoffUntil.delete(p.id);
+        } catch (e) {
+          // Only a database failure gets here (Zodomus failures are recorded in the state).
+          this.memBackoffUntil.set(p.id, Date.now() + failureBackoffMs(1));
+          this.logger.warn(`Booking snapshot ${job.scope} property=${p.id}: ${String(e)}`);
+        }
       }
     } catch (e) {
       this.logger.warn(`Booking snapshot run failed: ${String(e)}`);
@@ -194,6 +231,8 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
   /** Reads one scope of one property window by window; stores each window as soon as it is read. */
   async refresh(property: PropertyEntity, job: AriRefreshJob): Promise<{ ok: boolean; changed: boolean }> {
     const startedAt = new Date();
+    const before = await this.stateRepo.findOne({ where: { propertyId: property.id } });
+    const answersWrite = job.scope === 'near' && before?.dirtyAt != null;
     const { from, to } = this.rangeOf(property, job.scope, startedAt);
     let changed = false;
     let error: string | null = null;
@@ -203,30 +242,35 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
           error = 'stopped';
           break;
         }
-        let overlay: CalendarOverlayValue | null;
         try {
-          overlay = await this.sync.fetchOverlayWindowPaced(property, w.dateFrom, w.dateToExclusive, this.gapMs);
+          const overlay = await this.sync.fetchOverlayWindowPaced(
+            property,
+            w.dateFrom,
+            w.dateToExclusive,
+            this.gapMs,
+          );
+          if (!overlay) {
+            error = 'property has no readable Booking channel';
+            break;
+          }
+          if (overlay.ariUnavailable) {
+            error = `Booking did not answer for ${w.dateFrom}…${w.dateToExclusive}`;
+            break;
+          }
+          const rows = overlayToDayRows(property.id, w.dateFrom, w.dateToExclusive, overlay, new Date());
+          if (await this.storeWindow(property.id, w.dateFrom, w.dateToExclusive, rows)) changed = true;
         } catch (e) {
           error = String(e);
           break;
         }
-        if (!overlay) {
-          error = 'property has no readable Booking channel';
-          break;
-        }
-        if (overlay.ariUnavailable) {
-          error = `Booking did not answer for ${w.dateFrom}…${w.dateToExclusive}`;
-          break;
-        }
-        const rows = overlayToDayRows(property.id, w.dateFrom, w.dateToExclusive, overlay, new Date());
-        if (await this.storeWindow(property.id, w.dateFrom, w.dateToExclusive, rows)) changed = true;
       }
     }
-    await this.saveState(property.id, job.scope, startedAt, error);
+    await this.saveState(property.id, job.scope, startedAt, error, before?.failCount ?? 0);
     if (error) {
       this.logger.warn(`Booking snapshot ${job.scope} property=${property.id}: ${error}`);
     }
-    if (changed) {
+    // A re-read after a write always tells the page (even «nothing changed» / «failed»): it waits on it.
+    if (changed || answersWrite) {
       this.calendarGateway.emitCalendarChanged({ propertyId: property.id, source: 'ota-ari-snapshot' });
     }
     return { ok: error == null, changed };
@@ -243,60 +287,49 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
     return changed;
   }
 
+  /**
+   * Writes only the columns this read owns, so a write mark (markDirty) that lands meanwhile is never lost;
+   * the mark is cleared only when it came before the read started.
+   */
   private async saveState(
     propertyId: string,
     scope: 'near' | 'far',
     startedAt: Date,
     error: string | null,
+    failCountBefore: number,
   ): Promise<void> {
-    const s =
-      (await this.stateRepo.findOne({ where: { propertyId } })) ??
-      this.stateRepo.create({
-        propertyId,
-        nearFetchedAt: null,
-        farFetchedAt: null,
-        dirtyAt: null,
-        lastAttemptAt: null,
-        lastError: null,
-        failCount: 0,
-      });
-    s.lastAttemptAt = new Date();
+    const patch: Partial<OtaAriSyncStateEntity> & { propertyId: string } = {
+      propertyId,
+      lastAttemptAt: new Date(),
+    };
     if (error) {
-      s.failCount = (s.failCount ?? 0) + 1;
-      s.lastError = error.slice(0, 500);
+      patch.failCount = failCountBefore + 1;
+      patch.lastError = error.slice(0, 500);
     } else {
-      s.failCount = 0;
-      s.lastError = null;
-      if (scope === 'near') {
-        s.nearFetchedAt = startedAt;
-        // A write that came while this read was running is read again next time.
-        if (s.dirtyAt && s.dirtyAt.getTime() <= startedAt.getTime()) s.dirtyAt = null;
-      } else {
-        s.farFetchedAt = startedAt;
-      }
+      patch.failCount = 0;
+      patch.lastError = null;
+      if (scope === 'near') patch.nearFetchedAt = startedAt;
+      else patch.farFetchedAt = startedAt;
     }
-    await this.stateRepo.save(s);
+    await this.stateRepo.upsert(patch, ['propertyId']);
+    if (!error && scope === 'near') {
+      await this.stateRepo.update({ propertyId, dirtyAt: LessThanOrEqual(startedAt) }, { dirtyAt: null });
+    }
   }
 
   /**
    * RentAI wrote to Booking for this property: read its near range again soon. A write past the near range
-   * also makes the far range due.
+   * also makes the far range due. Touches only these two columns.
    */
   async markDirty(property: PropertyEntity, lastNight?: string | null): Promise<void> {
     if (!this.enabledFor(property)) return;
-    const s =
-      (await this.stateRepo.findOne({ where: { propertyId: property.id } })) ??
-      this.stateRepo.create({
-        propertyId: property.id,
-        nearFetchedAt: null,
-        farFetchedAt: null,
-        lastAttemptAt: null,
-        lastError: null,
-        failCount: 0,
-      });
-    s.dirtyAt = new Date();
-    if (lastNight && lastNight >= this.rangeOf(property, 'far').from) s.farFetchedAt = null;
-    await this.stateRepo.save(s);
+    const patch: Partial<OtaAriSyncStateEntity> & { propertyId: string } = {
+      propertyId: property.id,
+      dirtyAt: new Date(),
+    };
+    // `lastNight` is the write's (usually exclusive) end: equal to the far start = nothing past the near range.
+    if (lastNight && lastNight > this.rangeOf(property, 'far').from) patch.farFetchedAt = null;
+    await this.stateRepo.upsert(patch, ['propertyId']);
     this.runSoon();
   }
 
@@ -313,20 +346,25 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
     }, AriSnapshotService.DIRTY_DELAY_MS + 500);
   }
 
+  /** Every RentAI property behind this channel-side id (several may share one Booking property, by room). */
   @OnEvent(ZODOMUS_ARI_WRITTEN, { async: true })
   async onAriWritten(e: ZodomusAriWrittenEvent): Promise<void> {
-    if (!this.enabled || e.channelId === AIRBNB_CHANNEL_ID || !e.externalPropertyId) return;
+    if (!this.enabled || e.channelId === AIRBNB_CHANNEL_ID || !e.externalPropertyId?.trim()) return;
+    const ext = e.externalPropertyId.trim();
     try {
-      const property = await this.propertyService.findByZodomusPropertyId(e.externalPropertyId);
-      if (property) await this.markDirty(property, e.lastNight ?? null);
+      const hit = (await this.linkedProperties()).filter(
+        (p) => this.propertyService.getExternalListingIdForZodomusChannel(p, e.channelId) === ext,
+      );
+      for (const p of hit) await this.markDirty(p, e.lastNight ?? null);
     } catch (err) {
-      this.logger.warn(`Booking snapshot: could not mark ${e.externalPropertyId} for re-read: ${String(err)}`);
+      this.logger.warn(`Booking snapshot: could not mark ${ext} for re-read: ${String(err)}`);
     }
   }
 
   /**
    * Stored Booking data for the calendar window [from, toExclusive) of these properties (all must pass
-   * enabledFor). Two queries whatever the number of properties; no Zodomus call.
+   * enabledFor). Two queries whatever the number of properties; no Zodomus call. Nights before yesterday are
+   * left out, as the live read does (Booking does not serve them; stored ones would be days old).
    */
   async readOverlays(
     properties: PropertyEntity[],
@@ -347,27 +385,42 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
       list.push(r);
       byProperty.set(r.propertyId, list);
     }
+    const t = this.timings;
+    const nowMs = now.getTime();
     for (const p of properties) {
-      const own = byProperty.get(p.id) ?? [];
-      const have = new Set(own.map((r) => r.date));
       const today = todayInTz(p.timezone, now);
       const coverFrom = addDaysYmd(today, -OVERLAY_PAST_DAYS);
+      const nearEnd = addDaysYmd(today, this.nearDays);
       const coverTo = addDaysYmd(today, this.farDays);
       const lo = from > coverFrom ? from : coverFrom;
+      const own = (byProperty.get(p.id) ?? []).filter((r) => r.date >= lo);
+      const have = new Set(own.map((r) => r.date));
       const hi = toExclusive < coverTo ? toExclusive : coverTo;
       const missing = lo < hi ? nightsOf(lo, hi).filter((d) => !have.has(d)).length : 0;
       const state = states.get(p.id);
       const failing = (state?.failCount ?? 0) > 0;
       let oldest: number | null = null;
       for (const r of own) {
-        const t = new Date(r.fetchedAt).getTime();
-        if (oldest == null || t < oldest) oldest = t;
+        const at = new Date(r.fetchedAt).getTime();
+        if (oldest == null || at < oldest) oldest = at;
       }
+      // Late by twice the normal refresh of the part shown, or the last read failed.
+      const showsNear = own.some((r) => r.date < nearEnd);
+      const showsFar = own.some((r) => r.date >= nearEnd);
+      const nearAt = state?.nearFetchedAt ? new Date(state.nearFetchedAt).getTime() : 0;
+      const farAt = state?.farFetchedAt ? new Date(state.farFetchedAt).getTime() : 0;
+      const stale =
+        own.length > 0 &&
+        (failing ||
+          (showsNear && nowMs - nearAt > 2 * t.nearRefreshMs) ||
+          (showsFar && nowMs - farAt > 2 * t.farRefreshMs));
+      const dirtyAt = state?.dirtyAt ? new Date(state.dirtyAt).getTime() : null;
       out.set(p.id, {
         overlay: { ...dayRowsToOverlay(own), ariUnavailable: own.length === 0 && failing },
         fetchedAt: oldest == null ? null : new Date(oldest).toISOString(),
         pending: missing > 0 && !(own.length === 0 && failing),
-        refreshing: state?.dirtyAt != null,
+        refreshing: dirtyAt != null && !failing && nowMs - dirtyAt < AriSnapshotService.REFRESHING_MAX_MS,
+        stale,
       });
     }
     return out;

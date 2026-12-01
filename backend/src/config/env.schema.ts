@@ -109,8 +109,11 @@ const zodomusEnvFields = z.object({
     .transform((v) => v === 'true' || v === '1' || v === 'yes'),
   /** Comma-separated RentAI property ids read through the snapshot; empty = every linked property. */
   ZODOMUS_ARI_SNAPSHOT_PROPERTY_IDS: z.string().default(''),
-  /** Pause between two snapshot reads (one GET /availability window each), ms. Default 3000. */
-  ZODOMUS_ARI_SNAPSHOT_GAP_MS: z.coerce.number().int().min(0).max(120_000).default(3_000),
+  /**
+   * Pause between two snapshot reads (one GET /availability window each), ms. Default 10000 — the same as the
+   * live calendar read; leaves most of ZODOMUS_MAX_REQUESTS_PER_MINUTE to writes, queue polls and webhooks.
+   */
+  ZODOMUS_ARI_SNAPSHOT_GAP_MS: z.coerce.number().int().min(0).max(120_000).default(10_000),
   /** Near range (refreshed often), days from today. Default 90. */
   ZODOMUS_ARI_SNAPSHOT_NEAR_DAYS: z.coerce.number().int().min(14).max(180).default(90),
   /** Whole range kept, days from today. Default 365. */
