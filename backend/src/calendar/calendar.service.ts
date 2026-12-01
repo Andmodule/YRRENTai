@@ -236,7 +236,9 @@ export class CalendarService {
     >();
     /** Stored Booking snapshot: one database read for all of them, no Zodomus call while the person waits. */
     const stored = this.ariSnapshot
-      ? linked.filter((p) => this.ariSnapshot!.enabledFor(p))
+      ? linked.filter(
+          (p) => this.ariSnapshot!.enabledFor(p) && this.ariSnapshot!.covers(p, availabilityDateToExclusive),
+        )
       : [];
     const storedMeta = new Map<
       string,

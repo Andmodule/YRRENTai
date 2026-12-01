@@ -163,6 +163,14 @@ describe('AriSnapshotService — switches', () => {
   });
 });
 
+describe('AriSnapshotService.covers', () => {
+  it('windows ending within today + FAR_DAYS (exclusive end + 1) are covered, later ones are not', () => {
+    const t = setup();
+    expect(t.svc.covers(prop('p1'), '2027-12-02')).toBe(true);
+    expect(t.svc.covers(prop('p1'), '2027-12-03')).toBe(false);
+  });
+});
+
 describe('AriSnapshotService.rangeOf', () => {
   it('near = yesterday … today+90, far = today+90 … today+365 (property time zone)', () => {
     const t = setup();
@@ -478,7 +486,8 @@ describe('AriSnapshotService.readOverlays', () => {
     };
     expect(await refreshing({ dirtyAt: NOW })).toBe(true);
     expect(await refreshing({ dirtyAt: null })).toBe(false);
-    expect(await refreshing({ dirtyAt: NOW, failCount: 1 })).toBe(false);
+    expect(await refreshing({ dirtyAt: NOW, failCount: 1, lastAttemptAt: NOW })).toBe(false); // its re-read failed
+    expect(await refreshing({ dirtyAt: NOW, failCount: 1, lastAttemptAt: new Date(NOW.getTime() - 1) })).toBe(true);
     expect(await refreshing({ dirtyAt: new Date(NOW.getTime() - 6 * 60_000) })).toBe(false);
   });
 
@@ -518,7 +527,9 @@ describe('AriSnapshotService.readOverlays', () => {
     expect(await stale({ nearFetchedAt: at(3), farFetchedAt: at(30) }, '2026-12-01', '2026-12-10')).toBe(true);
     expect(await stale({ nearFetchedAt: at(3), farFetchedAt: at(30) }, '2026-12-25', '2027-01-05')).toBe(false);
     expect(await stale({ nearFetchedAt: at(1), farFetchedAt: at(50) }, '2026-12-25', '2027-01-05')).toBe(true);
-    expect(await stale({ nearFetchedAt: at(1), failCount: 1 }, '2026-12-01', '2026-12-10')).toBe(true);
+    expect(await stale({ nearFetchedAt: at(1.2), failCount: 1 }, '2026-12-01', '2026-12-10')).toBe(true);
+    // a failure elsewhere does not flag a part that is still fresh
+    expect(await stale({ nearFetchedAt: at(0.5), farFetchedAt: at(30), failCount: 1 }, '2026-12-01', '2026-12-10')).toBe(false);
   });
 
   it('nothing stored and the last reads failed → «Booking не ответил», not «loading»', async () => {

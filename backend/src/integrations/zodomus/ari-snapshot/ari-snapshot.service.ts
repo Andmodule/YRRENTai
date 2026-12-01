@@ -133,6 +133,11 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /** The snapshot holds this window (it ends within today + FAR_DAYS); further out the calendar reads live. */
+  covers(property: PropertyEntity, toExclusive: string, now: Date = new Date()): boolean {
+    return toExclusive <= addDaysYmd(todayInTz(property.timezone, now), this.farDays + 1);
+  }
+
   /** [from, toExclusive) of a scope, in the property time zone. */
   rangeOf(property: PropertyEntity, scope: 'near' | 'far', now: Date = new Date()): { from: string; to: string } {
     const today = todayInTz(property.timezone, now);
@@ -404,22 +409,24 @@ export class AriSnapshotService implements OnModuleInit, OnModuleDestroy {
         const at = new Date(r.fetchedAt).getTime();
         if (oldest == null || at < oldest) oldest = at;
       }
-      // Late by twice the normal refresh of the part shown, or the last read failed.
+      // Late by twice the normal refresh of the part shown — or late at all while reads fail.
+      // (A failure elsewhere does not flag a part that is still fresh.)
       const showsNear = own.some((r) => r.date < nearEnd);
       const showsFar = own.some((r) => r.date >= nearEnd);
       const nearAt = state?.nearFetchedAt ? new Date(state.nearFetchedAt).getTime() : 0;
       const farAt = state?.farFetchedAt ? new Date(state.farFetchedAt).getTime() : 0;
+      const late = (at: number, every: number) => nowMs - at > 2 * every || (failing && nowMs - at > every);
       const stale =
-        own.length > 0 &&
-        (failing ||
-          (showsNear && nowMs - nearAt > 2 * t.nearRefreshMs) ||
-          (showsFar && nowMs - farAt > 2 * t.farRefreshMs));
+        own.length > 0 && ((showsNear && late(nearAt, t.nearRefreshMs)) || (showsFar && late(farAt, t.farRefreshMs)));
       const dirtyAt = state?.dirtyAt ? new Date(state.dirtyAt).getTime() : null;
+      const lastAttemptAt = state?.lastAttemptAt ? new Date(state.lastAttemptAt).getTime() : 0;
+      // The re-read of the write itself failed → stop «сверяем», the «not sent» banner comes back.
+      const reReadFailed = dirtyAt != null && failing && lastAttemptAt >= dirtyAt;
       out.set(p.id, {
         overlay: { ...dayRowsToOverlay(own), ariUnavailable: own.length === 0 && failing },
         fetchedAt: oldest == null ? null : new Date(oldest).toISOString(),
         pending: missing > 0 && !(own.length === 0 && failing),
-        refreshing: dirtyAt != null && !failing && nowMs - dirtyAt < AriSnapshotService.REFRESHING_MAX_MS,
+        refreshing: dirtyAt != null && !reReadFailed && nowMs - dirtyAt < AriSnapshotService.REFRESHING_MAX_MS,
         stale,
       });
     }

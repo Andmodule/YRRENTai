@@ -56,6 +56,7 @@ function setup(opts: { snapshotFor?: string[]; withSnapshot?: boolean; readFails
   });
   const snapshot = {
     enabledFor: (p: PropertyEntity) => snapshotFor.has(p.id),
+    covers: (_p: PropertyEntity, to: string) => to <= '2027-12-02',
     readOverlays,
   } as unknown as AriSnapshotService;
   const svc = new CalendarService(bookingRepo, propertyService, sync, opts.withSnapshot === false ? undefined : snapshot);
@@ -105,6 +106,13 @@ describe('CalendarService.getCalendarData with the Booking snapshot', () => {
     const res = await t.svc.getCalendarData('u', '2026-12-01', '2026-12-14');
     expect(t.getInventoryOverlayForProperty).toHaveBeenCalledTimes(2);
     expect(res.properties).toHaveLength(3);
+  });
+
+  it('dates past the stored year are read live, as before', async () => {
+    const t = setup();
+    await t.svc.getCalendarData('u', '2027-12-20', '2027-12-31');
+    expect(t.readOverlays).not.toHaveBeenCalled();
+    expect(t.getInventoryOverlayForProperty).toHaveBeenCalledTimes(2);
   });
 
   it('the month view of one property reads only that property', async () => {
