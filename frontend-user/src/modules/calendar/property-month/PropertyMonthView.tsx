@@ -235,6 +235,15 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [selection]);
+  /** «Выделить и отправить»: the range it picked, until the price panel has checked it once. */
+  const [sendPick, setSendPick] = useState<string | null>(null);
+  const pickUnsent = useCallback((a: string, b: string) => {
+    setSelection({ from: a, to: b });
+    setSendPick(`${a}|${b}`);
+  }, []);
+  useEffect(() => {
+    if (sendPick && (!selection || sendPick !== `${selection.from}|${selection.to}`)) setSendPick(null);
+  }, [selection, sendPick]);
   const onPick = useCallback((ymd: string) => setSelection((s) => nextSelection(s, ymd)), []);
   const onRange = useCallback((a: string, b: string) => setSelection({ from: a, to: b }), []);
   /** «С» / «По» in the panel. */
@@ -303,6 +312,8 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
           pricingRow?.minPrice,
         )}
         send={bookingSend}
+        autoCheck={sendPick === `${selection.from}|${selection.to}`}
+        onAutoChecked={() => setSendPick(null)}
       />
     ) : null;
   const guestPriceNode =
@@ -417,7 +428,7 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
                 <span className="min-w-0 flex-1">
                   <span className="text-amber-600">●</span> {t('unsentBanner', { count: unsent.length })}
                 </span>
-                <Button type="button" size="sm" variant="outline" onClick={() => onRange(unsent[0]!, unsent[unsent.length - 1]!)}>
+                <Button type="button" size="sm" variant="outline" onClick={() => pickUnsent(unsent[0]!, unsent[unsent.length - 1]!)}>
                   {t('unsentPick')}
                 </Button>
               </div>
@@ -439,6 +450,7 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
                 range={{ min: from, max: to, onChange: onRangeField }}
                 basePrice={basePriceNode}
                 guestPrice={guestPriceNode}
+                openPrice={sendPick === `${selection.from}|${selection.to}`}
               />
             ) : selection ? (
               <div className="sticky bottom-2 z-10 mt-2 flex justify-center lg:hidden">

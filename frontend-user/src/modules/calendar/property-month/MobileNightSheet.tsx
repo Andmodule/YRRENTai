@@ -44,6 +44,7 @@ export function MobileNightSheet({
   range,
   basePrice,
   guestPrice,
+  openPrice = false,
 }: {
   nights: readonly MonthNight[];
   selection: NightSelection;
@@ -58,12 +59,19 @@ export function MobileNightSheet({
   range: NightRangeControl;
   basePrice?: ReactNode;
   guestPrice?: ReactNode;
+  /** «Выделить и отправить» picked these nights: the sheet opens on «Цена». */
+  openPrice?: boolean;
 }) {
   const t = useTranslations('calendar.propertyMonth');
   const ts = useTranslations('calendar.propertyMonth.sheet');
   const fmtRange = useStayRangeFormatter();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<SheetTab>('price');
+  useEffect(() => {
+    if (!openPrice) return;
+    setTab('price');
+    setOpen(true);
+  }, [openPrice]);
   const { picked, bookings, discounts, allPast } = usePickedNights(nights, selection);
 
   // Another sheet (discount, dates, new booking, a booking) opens only after this one has slid away:
