@@ -454,7 +454,8 @@ export function CalendarView({
                 )
             : undefined
         }
-        onSetOtaPrice={() => setOtaPriceOpen(true)}
+        // «Цена на канале» = the base price: with base prices on, the month («Цена на эту ночь») is the one place to price a night.
+        onSetOtaPrice={basePriceOn ? undefined : () => setOtaPriceOpen(true)}
         onSetDiscount={
           pricingOn && newBookingPropertyId && newBookingGridDates
             ? () =>

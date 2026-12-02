@@ -199,9 +199,21 @@ export function MonthGrid({
                             {/* Phone: no letter — a 35 px cell fits the number only; the colour and the legend say it. */}
                             <span className="hidden sm:inline">B </span>
                             {row.booking.current != null ? (
-                              <span className="hidden sm:inline">{`${fmt.format(row.booking.current)}→`}</span>
-                            ) : null}
-                            {fmt.format(row.booking.price)}
+                              <>
+                                <span className="hidden sm:inline">{`${fmt.format(row.booking.current)}→${fmt.format(row.booking.price)}`}</span>
+                                {/* Phone: when the new price is the base row above, the blue row is what Booking has now;
+                                    a typed / auto / discounted / marked-up price differs from the base and stays visible here. */}
+                                <span className="sm:hidden">
+                                  {fmt.format(
+                                    row.base != null && Math.abs(row.booking.price - row.base) < 0.005
+                                      ? row.booking.current
+                                      : row.booking.price,
+                                  )}
+                                </span>
+                              </>
+                            ) : (
+                              fmt.format(row.booking.price)
+                            )}
                             {row.booking.typed ? (
                               <span
                                 className="hidden font-semibold text-amber-600 dark:text-amber-400 sm:inline"

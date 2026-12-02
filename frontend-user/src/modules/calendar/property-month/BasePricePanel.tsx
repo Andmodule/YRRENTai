@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { format } from 'date-fns';
 import { useLocale, useTranslations } from 'next-intl';
 import { toast } from 'sonner';
@@ -51,6 +51,8 @@ export function BasePricePanel({
   minPrice,
   belowMin,
   send,
+  autoCheck = false,
+  onAutoChecked,
 }: {
   propertyId: string;
   picked: readonly MonthNight[];
@@ -69,6 +71,9 @@ export function BasePricePanel({
   belowMin: { total: number; floor: number; nights: number } | null;
   /** The property's Booking run, watched by the page (see `useBookingSend`). */
   send: BookingSendWatch;
+  /** «Выделить и отправить»: check once on mount, so «сейчас → будет» and «Отправить в Booking» are there at once. */
+  autoCheck?: boolean;
+  onAutoChecked?: () => void;
 }) {
   const t = useTranslations('calendar.propertyMonth.basePrice');
   const tw = useTranslations('pricing.form.weekdayShort');
@@ -157,6 +162,21 @@ export function BasePricePanel({
   };
   // After a save the price goes on to Booking only with «Отправить»; when Booking cannot be sent to, a save only saves.
   const canCheck = !sendBlock && !running;
+  // One read per press: the parent drops `autoCheck` right away, so a remount (sheet reopened) does not check again;
+  // a press on the range already picked (panel mounted) still checks.
+  // StrictMode (dev) re-runs the effect with the same props: the ref keeps it to one Booking read.
+  const autoCheckedRef = useRef(false);
+  useEffect(() => {
+    if (!autoCheck) {
+      autoCheckedRef.current = false;
+      return;
+    }
+    if (autoCheckedRef.current) return;
+    autoCheckedRef.current = true;
+    onAutoChecked?.();
+    if (canCheck) check(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoCheck]);
 
   /** Drops the own Booking price of the listed nights that have a base price: the base price applies there again. */
   const resetTyped = async () => {
