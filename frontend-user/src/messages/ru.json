@@ -1844,7 +1844,7 @@
       "legendBase": "база",
       "legendBooking": "Booking",
       "legendAirbnb": "Airbnb",
-      "legendPending": "ещё не на Booking",
+      "legendPending": "в Booking старая цена",
       "rowAirbnbTitle": "Airbnb: цена ночи (✎ — своя цена на эту ночь).",
       "rowAirbnbFromBookingTitle": "Airbnb: цена Booking минус скидка Basic — так RentAI отправляет ночь, у которой нет базовой и своей цены Airbnb. Свои скидки Airbnb (например, «в последнюю минуту») Airbnb вычитает сам.",
       "rowTypedTitle": "Своя цена Booking {price} — важнее базовой {base}. Базовая на эту ночь не действует.",

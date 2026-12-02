@@ -16,7 +16,8 @@ interface CalendarCellActionsDialogProps {
   onNewBooking: () => void;
   /** The property's month with this night picked: base price, «Проверить», «Отправить в Booking». */
   onOpenMonth?: () => void;
-  onSetOtaPrice: () => void;
+  /** Old «Цена на канале» (Standard on Booking only); absent when the base price sends to Booking — one price, not two. */
+  onSetOtaPrice?: () => void;
   /** «Цены → Скидки» enabled: discount for this property and day. */
   onSetDiscount?: () => void;
   /** «Открыть / закрыть даты на Booking» enabled on the server. */
@@ -72,18 +73,20 @@ export function CalendarCellActionsDialog({
             <CalendarPlus className="h-4 w-4" />
             {t('newBooking')}
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            className="h-11 justify-start gap-2"
-            onClick={() => {
-              onOpenChange(false);
-              onSetOtaPrice();
-            }}
-          >
-            <Coins className="h-4 w-4" />
-            {t('setOtaPrice')}
-          </Button>
+          {onSetOtaPrice ? (
+            <Button
+              type="button"
+              variant="secondary"
+              className="h-11 justify-start gap-2"
+              onClick={() => {
+                onOpenChange(false);
+                onSetOtaPrice();
+              }}
+            >
+              <Coins className="h-4 w-4" />
+              {t('setOtaPrice')}
+            </Button>
+          ) : null}
           {onOpenDates ? (
             <Button
               type="button"
