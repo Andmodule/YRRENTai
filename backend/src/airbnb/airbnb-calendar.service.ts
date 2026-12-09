@@ -42,6 +42,7 @@ import {
   dateChangeOperations,
   operationsFingerprint,
   type AirbnbCalendarOperation,
+  type AirbnbNight,
   type BasicDeal,
   type BookingDateChange,
   type BookingNightForAirbnb,
@@ -59,6 +60,11 @@ const PLAN_TTL_MS = 15 * 60_000;
 const MIN_GAP_MS = 1_500;
 /** Waits before the 2nd and 3rd attempt of one POST /airbnb-calendar (Airbnb shuts the API for a minute on bursts). */
 const RETRY_DELAYS_MS = [5_000, 65_000];
+/**
+ * Freed nights are read from Booking again only when the push itself is this short (a cancelled booking: a few
+ * Booking reads); a bigger push (the nightly reconcile of the whole year) leaves held nights to «Отправить в Airbnb».
+ */
+const REOPEN_MAX_SPAN_NIGHTS = 62;
 
 export interface AirbnbPlanSummary {
   listingId: string;
@@ -566,15 +572,23 @@ export class AirbnbCalendarService implements OnModuleInit {
   // ─── after every availability push ────────────────────────────────────────
 
   /**
-   * RentAI occupancy changed: close / reopen the nights on the connected pilot listing (no prices). Called
-   * by the Booking push without waiting: only the latest occupancy of a property is kept, and it goes out
-   * after whatever Airbnb work of that property is running.
+   * RentAI occupancy changed: close / reopen the nights on the connected pilot listing (no prices, except freed
+   * nights that were held for lack of one — see `sendAvailability`). Called by the Booking push without waiting:
+   * pushes that arrive while one waits are merged (the latest state of each night), and go out after whatever
+   * Airbnb work of that property is running.
    */
   afterAvailabilityPush(propertyId: string, days: { date: string; free: boolean }[]): Promise<void> {
     if (!this.connect.isEnabled || days.length === 0) return Promise.resolve();
-    const queued = this.pendingDays.has(propertyId);
+    const waiting = this.pendingDays.get(propertyId);
+    if (waiting) {
+      // Two pushes before the first went out (two cancellations in a row): both ranges go, the later state of a
+      // night wins — replacing the list dropped the first range (Zgoda 2026-12-09).
+      const merged = new Map(waiting.map((d) => [d.date, d]));
+      for (const d of days) merged.set(d.date, d);
+      this.pendingDays.set(propertyId, [...merged.values()]);
+      return Promise.resolve();
+    }
     this.pendingDays.set(propertyId, days);
-    if (queued) return Promise.resolve();
     return this.locked(propertyId, async () => {
       const latest = this.pendingDays.get(propertyId);
       this.pendingDays.delete(propertyId);
@@ -807,7 +821,37 @@ export class AirbnbCalendarService implements OnModuleInit {
       }
       throw e;
     }
-    const ops = availabilityOperations(days, new Set(row.noPriceNights ?? []), row.planEnd ?? null);
+    const held = new Set(row.noPriceNights ?? []);
+    const planEnd = row.planEnd ?? null;
+    // Nights held closed for lack of a price that are free in RentAI now (a cancelled booking): priced again from
+    // Booking and sent open, instead of waiting for the next full send (ZODOMUS_AIRBNB_REOPEN_FREED_NIGHTS).
+    const freed =
+      this.connect.reopenFreedNights && planEnd != null
+        ? days
+            .filter((d) => d.free && held.has(d.date) && d.date < planEnd)
+            .map((d) => d.date)
+            .sort()
+        : [];
+    let priced: AirbnbNight[] = [];
+    // Only short pushes (a cancellation, a new booking): the nightly 366-day reconcile reads nothing extra.
+    if (freed.length > 0 && days.length <= REOPEN_MAX_SPAN_NIGHTS) {
+      try {
+        priced = await this.freedNights(propertyId, freed);
+      } catch (e) {
+        // Booking, prices or occupancy unreadable: those nights stay held (closed), as before.
+        this.logger.warn(`Airbnb freed nights for ${propertyId}: lookups failed, kept closed — ${e instanceof Error ? e.message : String(e)}`);
+        priced = [];
+      }
+    }
+    const pricedDates = new Set(priced.map((n) => n.date));
+    const ops = [
+      ...availabilityOperations(
+        days.filter((d) => !pricedDates.has(d.date)),
+        held,
+        planEnd,
+      ),
+      ...calendarOperations(priced),
+    ];
     let sent = 0;
     const errors: string[] = [];
     for (const part of chunk(ops, OPS_PER_CALL)) {
@@ -818,11 +862,59 @@ export class AirbnbCalendarService implements OnModuleInit {
         errors.push(e instanceof Error ? e.message : String(e));
       }
     }
+    // A night leaves the held list only when it went out for sale and everything went through (what Airbnb has is
+    // unknown otherwise). A night sold on Booking stays held: if RentAI misses that sale, a later push must not open it.
+    let heldChanged = false;
+    if (errors.length === 0) {
+      for (const n of priced) {
+        if (n.price != null && !n.occupied && held.delete(n.date)) heldChanged = true;
+      }
+    }
     await this.listings.update(
       { propertyId },
-      { lastSyncAt: new Date(), lastSync: { kind: 'availability', operations: ops.length, sentCalls: sent, failedCalls: errors.length, errors: errors.slice(0, 5) } },
+      {
+        ...(heldChanged ? { noPriceNights: [...held].sort() } : {}),
+        lastSyncAt: new Date(),
+        lastSync: { kind: 'availability', operations: ops.length, sentCalls: sent, failedCalls: errors.length, errors: errors.slice(0, 5) },
+      },
     );
     if (errors.length > 0) this.logger.warn(`Airbnb availability for ${propertyId}: ${errors.length} call(s) failed — ${errors[0]}`);
+  }
+
+  /**
+   * Freed nights (free in RentAI, held closed on Airbnb) priced as a full send would price them: Booking read for
+   * just their span — closed or sold there stays closed on Airbnb — RentAI occupancy, Basic deals, the minimum,
+   * RentAI's own Airbnb price where that rule is on. Past nights are left out. Throws when something is unreadable.
+   */
+  private async freedNights(propertyId: string, dates: readonly string[]): Promise<AirbnbNight[]> {
+    const property = await this.propertyService.findByIdForAdmin(propertyId);
+    const today = todayInTz(property.timezone?.trim() || 'UTC');
+    const list = dates.filter((d) => d >= today);
+    if (list.length === 0) return [];
+    const start = list[0]!;
+    const end = addDaysYmd(list[list.length - 1]!, 1);
+    const minPrice = await this.dates.minPriceOf(propertyId);
+    let own: Map<string, number> | null = null;
+    if (this.own?.enabled) {
+      own = await this.own.prices(propertyId, start, end, minPrice);
+      // The rule is on but its prices are unreadable: no price nobody asked for.
+      if (!own) throw new Error('own Airbnb prices unreadable');
+    }
+    const [rateNights, occupied, deals] = await Promise.all([
+      this.dates.bookingRateNights(propertyId, start, end),
+      this.ratesPush.collectCrmBlockedNightKeys(property, start, end),
+      this.basicDeals(propertyId),
+    ]);
+    const booking = new Map<string, BookingNightForAirbnb>();
+    const occ = new Set(occupied);
+    for (const [date, n] of rateNights) {
+      // Rooms on Booking are RentAI's own count, and this push has just made the night free: the Booking call goes
+      // after this one, so Booking may still show the 0 of the cancelled stay. Only a closed rate keeps the night
+      // closed; a night sold on Booking is occupied (below).
+      booking.set(date, { date, rack: n.price, closed: n.closed });
+      if (n.booked > 0) occ.add(date);
+    }
+    return airbnbNights(booking, list, deals, occ, minPrice, own);
   }
 
   // ─── jobs ─────────────────────────────────────────────────────────────────

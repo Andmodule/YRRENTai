@@ -24,6 +24,8 @@ export interface PricingStatus {
   basePrice?: boolean;
   /** «Автоцены» switched on (ZODOMUS_PROMOTIONS_AUTOPRICE_ENABLED). */
   autoPrice?: boolean;
+  /** «Снизить цену» switched on (ZODOMUS_PROMOTIONS_DISCOUNTS_ENABLED). */
+  discounts?: boolean;
 }
 
 /** How a channel's price is made from the base price. */

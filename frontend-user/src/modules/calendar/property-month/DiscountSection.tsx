@@ -16,6 +16,18 @@ import { ymdToDate } from '@/modules/pricing/lib/pricing-ui';
 const CHANNELS: GuestPriceChannel[] = ['booking', 'airbnb'];
 const CHANNEL_NAME: Record<GuestPriceChannel, string> = { booking: 'Booking', airbnb: 'Airbnb' };
 
+/** «Снизить цену, %» buttons bring this block into view and put the cursor in its percent field. */
+export const LOWER_PRICE_ID = 'lower-price';
+
+/** Scrolls to the «Снизить цену» block of the panel and focuses its percent; false when it is not on the page. */
+export function focusLowerPrice(): boolean {
+  const el = document.getElementById(LOWER_PRICE_ID);
+  if (!el) return false;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+  return true;
+}
+
 function dayRange(from: string, to: string): string {
   const a = format(ymdToDate(from), 'dd.MM');
   return from === to ? a : `${a}–${format(ymdToDate(to), 'dd.MM')}`;
@@ -110,7 +122,7 @@ export function DiscountSection({
   const busy = base.createDiscount.isPending || base.deleteDiscount.isPending || disabled;
 
   return (
-    <div className="space-y-2 border-t border-border pt-3">
+    <div id={LOWER_PRICE_ID} className="scroll-mt-4 space-y-2 border-t border-border pt-3">
       <h4 className="text-xs font-semibold">{t('title')}</h4>
 
       {here.length > 0 ? (
@@ -151,7 +163,7 @@ export function DiscountSection({
                 setPct(e.target.value);
                 setError(null);
               }}
-              placeholder="10"
+              placeholder="5"
               aria-invalid={error === t('pctError')}
             />
           </label>

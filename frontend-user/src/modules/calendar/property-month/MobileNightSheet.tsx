@@ -18,6 +18,7 @@ import {
   type NightPanelActions,
   type NightRangeControl,
 } from './NightPanel';
+import { focusLowerPrice } from './DiscountSection';
 
 type SheetTab = 'price' | 'discount' | 'sales' | 'booking';
 const TABS: readonly SheetTab[] = ['price', 'discount', 'sales', 'booking'];
@@ -98,6 +99,13 @@ export function MobileNightSheet({
       : undefined;
   const sheetActions: NightPanelActions = {
     onSetPrice: afterClose(actions.onSetPrice),
+    // «Снизить цену» lives in the «Цена» tab (inside «Базовая цена»): switch there, then bring it into view.
+    onLowerPrice: actions.onLowerPrice
+      ? () => {
+          setTab('price');
+          window.setTimeout(() => void focusLowerPrice(), 80);
+        }
+      : undefined,
     onDiscount: afterClose(actions.onDiscount),
     onOpenDates: afterClose(actions.onOpenDates),
     onNewBooking: afterClose(actions.onNewBooking)!,
@@ -207,7 +215,9 @@ export function MobileNightSheet({
 
             {tab === 'discount' ? (
               <>
-                {sheetActions.onDiscount ? <NightActions actions={sheetActions} allPast={allPast} only={['discount']} /> : null}
+                {sheetActions.onDiscount || sheetActions.onLowerPrice ? (
+                  <NightActions actions={sheetActions} allPast={allPast} only={['lower', 'discount']} />
+                ) : null}
                 {discounts.length > 0 ? (
                   <ul className="space-y-2">
                     {discounts.map((p) => (

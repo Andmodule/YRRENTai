@@ -74,6 +74,14 @@ export class AirbnbConnectService {
     return this.client != null && toBool(this.config.get('ZODOMUS_AIRBNB_ENABLED'));
   }
 
+  /**
+   * ZODOMUS_AIRBNB_REOPEN_FREED_NIGHTS: nights that free up in RentAI (a cancelled booking) and were held closed
+   * on Airbnb for lack of a price are priced again and reopened right away, not only by the next full send.
+   */
+  get reopenFreedNights(): boolean {
+    return this.isEnabled && toBool(this.config.get('ZODOMUS_AIRBNB_REOPEN_FREED_NIGHTS'));
+  }
+
   private assertOn(): ZodomusClient {
     if (!this.client) throw new ServiceUnavailableException('Zodomus выключен (ZODOMUS_ENABLED=false)');
     if (!toBool(this.config.get('ZODOMUS_AIRBNB_ENABLED'))) {
