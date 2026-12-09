@@ -862,11 +862,12 @@ export class AirbnbCalendarService implements OnModuleInit {
         errors.push(e instanceof Error ? e.message : String(e));
       }
     }
-    // A priced night leaves the held list only when everything went through (what Airbnb has is unknown otherwise).
+    // A night leaves the held list only when it went out for sale and everything went through (what Airbnb has is
+    // unknown otherwise). A night sold on Booking stays held: if RentAI misses that sale, a later push must not open it.
     let heldChanged = false;
     if (errors.length === 0) {
       for (const n of priced) {
-        if (n.price != null && held.delete(n.date)) heldChanged = true;
+        if (n.price != null && !n.occupied && held.delete(n.date)) heldChanged = true;
       }
     }
     await this.listings.update(
