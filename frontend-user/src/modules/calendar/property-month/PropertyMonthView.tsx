@@ -42,6 +42,7 @@ import { MonthGrid } from './MonthGrid';
 import { NightPanel } from './NightPanel';
 import { GuestPricePanel } from './GuestPricePanel';
 import { BasePricePanel } from './BasePricePanel';
+import { focusLowerPrice } from './DiscountSection';
 import { MobileNightSheet } from './MobileNightSheet';
 import { useBookingSend } from './useBookingSend';
 import { BookingSendStatus } from './BookingSendStatus';
@@ -333,6 +334,8 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
     ) : null;
   const nightActions = {
     onSetPrice: linked && !baseSends ? withDates(setPriceOpen) : undefined,
+    // The price itself goes down (no Booking promotion): the «Снизить цену» block of «Базовая цена».
+    onLowerPrice: linked && selection && basePriceNode && basePrices.data?.discountsEnabled ? () => void focusLowerPrice() : undefined,
     onDiscount:
       pricingOn && linked && selection
         ? () => {

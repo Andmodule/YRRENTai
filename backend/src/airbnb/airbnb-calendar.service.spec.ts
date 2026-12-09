@@ -22,6 +22,8 @@ function setup(
     pid?: string;
     /** Properties the user does not own (findOneForUser throws). */
     notOwned?: string[];
+    /** ZODOMUS_AIRBNB_REOPEN_FREED_NIGHTS. */
+    reopen?: boolean;
   } = {},
 ) {
   const pid = opts.pid ?? PID;
@@ -29,7 +31,11 @@ function setup(
     ? ({ propertyId: pid, listingId: PILOT, activatedAt: null, noPriceNights: [], planEnd: null, lastSyncAt: null, lastSync: null, ...opts.listing } as ZodomusAirbnbListingEntity)
     : null;
   let listener: ((p: string, d: { date: string; free: boolean }[]) => Promise<void>) | null = null;
-  const connect = { isEnabled: opts.enabled ?? true, activeHostToken: jest.fn(async () => '9851359133') };
+  const connect = {
+    isEnabled: opts.enabled ?? true,
+    reopenFreedNights: (opts.enabled ?? true) && (opts.reopen ?? false),
+    activeHostToken: jest.fn(async () => '9851359133'),
+  };
   const rateNights = new Map<string, RateNight>();
   const dates = {
     bookingRateNights: jest.fn(async () => new Map(rateNights)),
@@ -777,5 +783,147 @@ describe('AirbnbCalendarService — page helpers, errors', () => {
     const s = setup();
     (s.svc as unknown as { propertyService: { findOneForUser: jest.Mock } }).propertyService.findOneForUser.mockRejectedValueOnce(new Error('db down'));
     await expect(s.svc.connectedProperty(OWNER)).rejects.toThrow('db down');
+  });
+});
+
+describe('AirbnbCalendarService — freed nights reopen (ZODOMUS_AIRBNB_REOPEN_FREED_NIGHTS)', () => {
+  /** yyyy-MM-dd `n` days from today (UTC; tests stay a few days clear of the property's «today»). */
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  const planEnd = day(300);
+  const ops = (s: ReturnType<typeof setup>, i = 0) =>
+    (s.zodomus.upstreamPost.mock.calls[i] as unknown as [string, { operations: unknown }])[1].operations;
+  const open = (s: ReturnType<typeof setup>, n: number, price: number) =>
+    s.rateNights.set(day(n), { date: day(n), price, closed: false, booked: 0, availability: 1 });
+
+  it('flag off: a freed held night stays closed and Booking is not read (as before)', async () => {
+    const s = setup({ listing: { activatedAt: new Date(), noPriceNights: [day(5)], planEnd } });
+    open(s, 5, 300);
+    await s.listener()(PID, [{ date: day(5), free: true }]);
+    expect(s.dates.bookingRateNights).not.toHaveBeenCalled();
+    expect(ops(s)).toEqual([{ dates: [`${day(5)}:${day(5)}`], availability: 'unavailable' }]);
+    expect(s.listing()!.noPriceNights).toEqual([day(5)]);
+  });
+
+  it('a cancelled booking: held nights open on Airbnb with the Booking price, and leave the held list', async () => {
+    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(5), day(6), day(40)], planEnd } });
+    open(s, 5, 310);
+    open(s, 6, 330);
+    await s.listener()(PID, [
+      { date: day(4), free: true },
+      { date: day(5), free: true },
+      { date: day(6), free: true },
+      { date: day(7), free: false },
+    ]);
+    expect(s.dates.bookingRateNights).toHaveBeenCalledWith(PID, day(5), day(7));
+    expect(ops(s)).toEqual([
+      { dates: [`${day(4)}:${day(4)}`], availability: 'available' },
+      { dates: [`${day(7)}:${day(7)}`], availability: 'unavailable' },
+      { dates: [`${day(5)}:${day(5)}`], availability: 'available', dailyPrice: 310 },
+      { dates: [`${day(6)}:${day(6)}`], availability: 'available', dailyPrice: 330 },
+    ]);
+    // A held night the push did not free stays held.
+    expect(s.listing()!.noPriceNights).toEqual([day(40)]);
+  });
+
+  it('Basic deal and the minimum apply as in a full send', async () => {
+    const s = setup({ reopen: true, listing: { activatedAt: new Date(), noPriceNights: [day(5), day(6)], planEnd } });
+    open(s, 5, 300); // default promos: Basic 20 % on → 240
+    open(s, 6, 180); // 144 < minimum 160 → 160
+    await s.listener()(PID, [{ date: day(5), free: true }, { date: day(6), free: true }]);
+    expect(ops(s)).toEqual([
+      { dates: [`${day(5)}:${day(5)}`], availability: 'available', dailyPrice: 240 },
+      { dates: [`${day(6)}:${day(6)}`], availability: 'available', dailyPrice: 160 },
+    ]);
+  });
+
+  it('RentAI own Airbnb price wins where that rule is on', async () => {
+    const s = setup({
+      reopen: true,
+      promos: [],
+      own: { enabled: true, prices: { [day(5)]: 341 } },
+      listing: { activatedAt: new Date(), noPriceNights: [day(5)], planEnd },
+    });
+    open(s, 5, 310);
+    await s.listener()(PID, [{ date: day(5), free: true }]);
+    expect(ops(s)).toEqual([{ dates: [`${day(5)}:${day(5)}`], availability: 'available', dailyPrice: 341 }]);
+  });
+
+  it('own price rule on but unreadable: nothing priced, the night stays held and closed', async () => {
+    const s = setup({ reopen: true, own: { enabled: true, prices: null }, listing: { activatedAt: new Date(), noPriceNights: [day(5)], planEnd } });
+    open(s, 5, 310);
+    await s.listener()(PID, [{ date: day(5), free: true }]);
+    expect(ops(s)).toEqual([{ dates: [`${day(5)}:${day(5)}`], availability: 'unavailable' }]);
+    expect(s.listing()!.noPriceNights).toEqual([day(5)]);
+  });
+
+  it('still closed, sold or without a price on Booking: closed on Airbnb and still held', async () => {
+    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(5), day(6), day(7), day(8)], planEnd } });
+    s.rateNights.set(day(5), { date: day(5), price: 310, closed: false, booked: 0, availability: 0 });
+    s.rateNights.set(day(6), { date: day(6), price: 310, closed: true, booked: 0, availability: 1 });
+    s.rateNights.set(day(7), { date: day(7), price: 310, closed: false, booked: 1, availability: 0 });
+    // day(8): Booking has no night at all.
+    await s.listener()(PID, [5, 6, 7, 8].map((n) => ({ date: day(n), free: true })));
+    expect(ops(s)).toEqual([{ dates: [`${day(5)}:${day(8)}`], availability: 'unavailable' }]);
+    expect(s.listing()!.noPriceNights).toEqual([day(5), day(6), day(7), day(8)]);
+  });
+
+  it('occupied in RentAI meanwhile: priced but not for sale', async () => {
+    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(5)], planEnd } });
+    open(s, 5, 310);
+    s.ratesPush.collectCrmBlockedNightKeys.mockResolvedValueOnce(new Set([day(5)]));
+    await s.listener()(PID, [{ date: day(5), free: true }]);
+    expect(ops(s)).toEqual([{ dates: [`${day(5)}:${day(5)}`], availability: 'unavailable', dailyPrice: 310 }]);
+  });
+
+  it('Booking unreadable: the freed nights go closed, as before, and stay held', async () => {
+    const s = setup({ reopen: true, listing: { activatedAt: new Date(), noPriceNights: [day(5)], planEnd } });
+    s.dates.bookingRateNights.mockRejectedValueOnce(new Error('Zodomus 500'));
+    await s.listener()(PID, [{ date: day(5), free: true }]);
+    expect(ops(s)).toEqual([{ dates: [`${day(5)}:${day(5)}`], availability: 'unavailable' }]);
+    expect(s.listing()!.noPriceNights).toEqual([day(5)]);
+  });
+
+  it('the Airbnb call fails: the priced nights stay held', async () => {
+    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(5)], planEnd } });
+    open(s, 5, 310);
+    s.zodomus.upstreamPost.mockRejectedValue(new Error('Zodomus down'));
+    await s.listener()(PID, [{ date: day(5), free: true }]);
+    expect(s.listing()!.noPriceNights).toEqual([day(5)]);
+    expect(s.listing()!.lastSync).toMatchObject({ kind: 'availability', failedCalls: 1 });
+  });
+
+  it('a long push (nightly reconcile) does not read Booking: held nights wait for a full send', async () => {
+    const s = setup({ reopen: true, listing: { activatedAt: new Date(), noPriceNights: [day(5), day(90)], planEnd } });
+    await s.listener()(PID, [{ date: day(5), free: true }, { date: day(90), free: true }]);
+    expect(s.dates.bookingRateNights).not.toHaveBeenCalled();
+    expect(s.listing()!.noPriceNights).toEqual([day(5), day(90)]);
+  });
+
+  it('past nights and nights from planEnd on are not priced', async () => {
+    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(-3), day(5)], planEnd: day(5) } });
+    await s.listener()(PID, [{ date: day(-3), free: true }, { date: day(5), free: true }]);
+    expect(s.dates.bookingRateNights).not.toHaveBeenCalled();
+  });
+
+  it('two cancellations in a row: the second push does not drop the first range', async () => {
+    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(5), day(10)], planEnd } });
+    open(s, 5, 310);
+    open(s, 10, 290);
+    let release!: () => void;
+    s.zodomus.upstreamPost.mockImplementationOnce(
+      () => new Promise((r) => (release = () => r({ response: { success: true } }) as never)) as never,
+    );
+    const busy = s.listener()(PID, [{ date: day(2), free: false }]);
+    await new Promise((r) => setImmediate(r));
+    const first = s.listener()(PID, [{ date: day(5), free: true }]);
+    const second = s.listener()(PID, [{ date: day(10), free: true }]);
+    release();
+    await Promise.all([busy, first, second]);
+    expect(s.zodomus.upstreamPost).toHaveBeenCalledTimes(2);
+    expect(ops(s, 1)).toEqual([
+      { dates: [`${day(5)}:${day(5)}`], availability: 'available', dailyPrice: 310 },
+      { dates: [`${day(10)}:${day(10)}`], availability: 'available', dailyPrice: 290 },
+    ]);
+    expect(s.listing()!.noPriceNights).toEqual([]);
   });
 });

@@ -257,6 +257,16 @@ const zodomusEnvFields = z.object({
     .default('false')
     .transform((v) => v === 'true' || v === '1' || v === 'yes'),
   /**
+   * A booking cancelled in RentAI reopens its nights on Airbnb too: nights held closed on Airbnb because Booking
+   * was closed under the booking are read from Booking again and sent open with their price (Zgoda 13 Lite,
+   * 2026-12-09: Booking reopened, Airbnb stayed closed until a full send). Off by default: such nights wait for
+   * «Отправить в Airbnb», as before.
+   */
+  ZODOMUS_AIRBNB_REOPEN_FREED_NIGHTS: z
+    .enum(['true', 'false', '1', '0', 'yes', 'no'])
+    .default('false')
+    .transform((v) => v === 'true' || v === '1' || v === 'yes'),
+  /**
    * «Открыть / закрыть даты на Booking» in the calendar: opens (or closes) nights on the main Booking rate
    * with POST /rates `closed`, at the price the person gives. Off by default: API answers 503, UI hidden.
    */

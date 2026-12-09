@@ -5,7 +5,7 @@ import { useTheme } from 'next-themes';
 import { format, startOfDay } from 'date-fns';
 import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
-import { CalendarRange, LockOpen, Percent, X } from 'lucide-react';
+import { CalendarRange, LockOpen, Percent, TrendingDown, X } from 'lucide-react';
 import { Link, useRouter } from '@/i18n/navigation';
 import { cn } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -39,6 +39,7 @@ import { monthBounds } from './lib/property-month';
 import { isBookingIdPinQuery, normalizeCalendarQuery, reservationMatchesQuery } from './calendarSearch';
 import { useCalendarPromotions, usePricingAccess, usePricingProperties } from '@/modules/pricing/hooks';
 import { PromotionFormSheet, type PromotionFormInitial } from '@/modules/pricing/components/PromotionFormSheet';
+import { LowerPriceSheet } from './components/LowerPriceSheet';
 import { CalendarPromotionDialog } from '@/modules/pricing/components/calendar/CalendarPromotionDialog';
 import { cellKey, type CalendarCellPrices, type CellRect } from '@/modules/pricing/components/calendar/CalendarPromotionsLayer';
 import { useStayRangeFormatter } from '@/modules/pricing/components/shared';
@@ -307,6 +308,15 @@ export function CalendarView({
   }, []);
   const [discountOpen, setDiscountOpen] = useState(false);
   const [discountInitial, setDiscountInitial] = useState<PromotionFormInitial | null>(null);
+  /** «Снизить цену» for the picked properties and nights (no Booking promotion). */
+  const [lowerOpen, setLowerOpen] = useState(false);
+  const [lowerInitial, setLowerInitial] = useState<{ properties: { id: string; title: string }[]; from: string; to: string } | null>(
+    null,
+  );
+  const onLowerOpenChange = useCallback((o: boolean) => {
+    setLowerOpen(o);
+    if (!o) setSelection(null);
+  }, []);
   const [promoCell, setPromoCell] = useState<{ propertyId: string; ymd: string } | null>(null);
   const [promoCellOpen, setPromoCellOpen] = useState(false);
   const pricingRows = usePricingProperties(pricingOn && (selection != null || promoCellOpen));
@@ -485,6 +495,15 @@ export function CalendarView({
       {pricingOn ? (
         <>
           <PromotionFormSheet open={discountOpen} onOpenChange={onDiscountOpenChange} initial={discountInitial} />
+          {lowerInitial ? (
+            <LowerPriceSheet
+              open={lowerOpen}
+              onOpenChange={onLowerOpenChange}
+              properties={lowerInitial.properties}
+              from={lowerInitial.from}
+              to={lowerInitial.to}
+            />
+          ) : null}
           {promoCellView ? (
             <CalendarPromotionDialog
               open={promoCellOpen}
@@ -785,14 +804,35 @@ export function CalendarView({
                   : tp(basePriceOn ? 'priceSelected' : 'openInMonth')}
               </Link>
             ) : null}
+            {basePriceOn ? (
+              <Button
+                type="button"
+                size="sm"
+                className={cn('gap-2 bg-blue-600 px-3.5 text-white hover:bg-blue-500', isMobile ? 'h-11 text-[15px]' : 'h-10')}
+                disabled={selectionInfo.past || selectionInfo.bookingIds.length === 0}
+                onClick={() => {
+                  const ids = new Set(selectionInfo.bookingIds);
+                  setLowerInitial({
+                    properties: filteredProperties.filter((p) => ids.has(p.uuid)).map((p) => ({ id: p.uuid, title: p.title })),
+                    from: selectionInfo.from,
+                    to: selectionInfo.to,
+                  });
+                  setLowerOpen(true);
+                }}
+              >
+                <TrendingDown className="h-4 w-4" aria-hidden />
+                {tp('lowerSelected')}
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="sm"
               className={cn(
                 'gap-2 px-3.5 text-white',
                 // Phone, one property: «Цена» is the main button, the discount is next to it.
-                isMobile && selectionInfo.single
-                  ? 'h-11 border border-zinc-600 bg-transparent hover:bg-zinc-800 dark:hover:bg-zinc-700'
+                // With «Снизить цену» next to it (or on the phone, one property) the Booking promotion is the quieter button.
+                basePriceOn || (isMobile && selectionInfo.single)
+                  ? 'border border-zinc-600 bg-transparent hover:bg-zinc-800 dark:hover:bg-zinc-700'
                   : 'bg-blue-600 hover:bg-blue-500',
                 isMobile ? 'h-11 text-[15px]' : 'h-10',
               )}

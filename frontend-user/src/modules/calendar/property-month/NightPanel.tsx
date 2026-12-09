@@ -3,7 +3,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { format } from 'date-fns';
 import { useTranslations } from 'next-intl';
-import { CalendarPlus, Coins, Info, LockOpen, Percent, X } from 'lucide-react';
+import { CalendarPlus, Coins, Info, LockOpen, Percent, TrendingDown, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useDateLocale } from '@/hooks/useDateLocale';
@@ -15,6 +15,9 @@ import { inSelection, type MonthNight, type MonthSummary, type NightSelection } 
 
 export type NightPanelActions = {
   onSetPrice?: () => void;
+  /** «Снизить цену, %»: the price of the nights goes down (no Booking promotion) — the «Снизить цену» block of «Базовая цена». */
+  onLowerPrice?: () => void;
+  /** «Акция Booking (Basic)»: a Booking promotion, the guest sees the struck-out price. */
   onDiscount?: () => void;
   onOpenDates?: () => void;
   onNewBooking: () => void;
@@ -23,7 +26,7 @@ export type NightPanelActions = {
   onNightDiscounts?: (ymd: string) => void;
 };
 
-export type NightActionKey = 'price' | 'discount' | 'dates' | 'booking';
+export type NightActionKey = 'price' | 'lower' | 'discount' | 'dates' | 'booking';
 
 /** «С» / «По» of the picked nights, inside the month on screen. */
 export type NightRangeControl = {
@@ -233,14 +236,20 @@ export function NightActions({
           {t('actSetPrice')}
         </Button>
       ) : null}
-      {actions.onDiscount && show('discount') ? (
+      {actions.onLowerPrice && show('lower') ? (
         <Button
           type="button"
           variant="outline"
           className="h-10 justify-start gap-2 border-primary/30 bg-primary/5 text-primary hover:bg-primary/10"
           disabled={allPast}
-          onClick={actions.onDiscount}
+          onClick={actions.onLowerPrice}
         >
+          <TrendingDown className="h-4 w-4" aria-hidden />
+          {t('actLowerPrice')}
+        </Button>
+      ) : null}
+      {actions.onDiscount && show('discount') ? (
+        <Button type="button" variant="secondary" className="h-10 justify-start gap-2" disabled={allPast} onClick={actions.onDiscount}>
           <Percent className="h-4 w-4" aria-hidden />
           {t('actDiscount')}
         </Button>

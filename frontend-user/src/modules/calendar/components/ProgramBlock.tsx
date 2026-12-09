@@ -1,11 +1,8 @@
 'use client';
 
 /**
- * Источник канала (Booking / Airbnb / …) в 2026‑подходе лучше не дублировать в каждой ячейке:
- * — тонкий «ноготь» цвета канала только снизу полосы брони (data-channel + CSS);
- * — или одна легенда в шапке календаря + фильтр по каналу;
- * — или подпись только в тултипе / в детальной карточке (как сейчас в tooltip).
- * В ячейке оставляем плотный ряд без текста канала, чтобы не ломать выравнивание при склейке сегментов.
+ * Площадка брони видна на самой карточке: цвет карточки и буква (B — Booking, A — Airbnb), как в фильтре
+ * площадок и строках B / A месяца объекта (просьба менеджера 2026-12-09). Свои брони — обычная карточка.
  */
 
 import { memo, useCallback, useMemo } from 'react';
@@ -35,6 +32,20 @@ const WIDE_NIGHTS_PX = 120;
 export const CHANNEL_EDGE: Partial<Record<Reservation['channel'], string>> = {
   booking: 'border-l-4 border-l-blue-600 dark:border-l-blue-400',
   airbnb: 'border-l-4 border-l-rose-500 dark:border-l-rose-400',
+};
+
+/**
+ * The whole card in the platform's colour too, with its letter (manager 2026-12-09: «непонятно, гости откуда —
+ * буквы, может цветами»): Booking blue «B», Airbnb rose «A», as the B / A lines of the property month. The colours
+ * are `!important`: planby paints the card background itself. Own bookings keep the plain card.
+ */
+const CHANNEL_CARD: Partial<Record<Reservation['channel'], string>> = {
+  booking: 'bg-blue-100! text-blue-950 border border-blue-300 dark:bg-blue-900/70! dark:text-blue-50 dark:border-blue-700',
+  airbnb: 'bg-rose-100! text-rose-950 border border-rose-300 dark:bg-rose-900/60! dark:text-rose-50 dark:border-rose-700',
+};
+const CHANNEL_LETTER: Partial<Record<Reservation['channel'], { letter: string; className: string }>> = {
+  booking: { letter: 'B', className: 'bg-blue-600 text-white' },
+  airbnb: { letter: 'A', className: 'bg-rose-500 text-white' },
 };
 
 const statusLabelKey: Record<BookingStatus, string> = {
@@ -205,11 +216,16 @@ export const ProgramBlock = memo(function ProgramBlock({
     );
   }
 
+  const channelOf = reservation && !reservation.otaInventoryBlock ? reservation.channel : null;
+  // Only live stays take the platform colour: a block or a cleaning keeps its own look.
+  const channelCard = channelOf && (status === 'confirmed' || status === 'pending') ? CHANNEL_CARD[channelOf] : undefined;
+  const channelLetter = channelOf ? CHANNEL_LETTER[channelOf] : undefined;
+
   const blockInner = (
     <ProgramContent
       className={cn(
         'box-border flex h-full min-h-[40px] w-full flex-col overflow-hidden rounded-lg border shadow-sm',
-        calendarTimelineCardClasses[status],
+        channelCard ?? calendarTimelineCardClasses[status],
         reservation && !reservation.otaInventoryBlock ? CHANNEL_EDGE[reservation.channel] : null,
         reservation?.overbookingConflict &&
           'ring-2 ring-destructive/80 border-destructive dark:ring-red-500/70',
@@ -240,6 +256,14 @@ export const ProgramBlock = memo(function ProgramBlock({
         onKeyDown={handleKeyDown}
         aria-label={tooltipText ? tooltipText.replace(/\n/g, ', ') : 'booking'}
       >
+        {channelLetter ? (
+          <span
+            className={cn('shrink-0 rounded px-1 text-[10px] font-bold leading-4', channelLetter.className)}
+            aria-hidden
+          >
+            {channelLetter.letter}
+          </span>
+        ) : null}
         {reservation ? (
           <span className="min-w-0 flex-1 truncate text-[11px] font-medium leading-tight text-foreground">
             {reservation.otaInventoryBlock ? t('otaInventoryBlockedLabel') : reservation.guestName}
