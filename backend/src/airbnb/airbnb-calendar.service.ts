@@ -61,8 +61,8 @@ const MIN_GAP_MS = 1_500;
 /** Waits before the 2nd and 3rd attempt of one POST /airbnb-calendar (Airbnb shuts the API for a minute on bursts). */
 const RETRY_DELAYS_MS = [5_000, 65_000];
 /**
- * Freed nights are read from Booking again only for a span this long (a cancelled booking, a few Booking reads);
- * a bigger push (the nightly reconcile of the whole year) leaves held nights to «Отправить в Airbnb».
+ * Freed nights are read from Booking again only when the push itself is this short (a cancelled booking: a few
+ * Booking reads); a bigger push (the nightly reconcile of the whole year) leaves held nights to «Отправить в Airbnb».
  */
 const REOPEN_MAX_SPAN_NIGHTS = 62;
 
@@ -833,7 +833,8 @@ export class AirbnbCalendarService implements OnModuleInit {
             .sort()
         : [];
     let priced: AirbnbNight[] = [];
-    if (freed.length > 0 && spanNights(freed[0]!, freed[freed.length - 1]!) <= REOPEN_MAX_SPAN_NIGHTS) {
+    // Only short pushes (a cancellation, a new booking): the nightly 366-day reconcile reads nothing extra.
+    if (freed.length > 0 && days.length <= REOPEN_MAX_SPAN_NIGHTS) {
       try {
         priced = await this.freedNights(propertyId, freed);
       } catch (e) {
@@ -906,7 +907,10 @@ export class AirbnbCalendarService implements OnModuleInit {
     const booking = new Map<string, BookingNightForAirbnb>();
     const occ = new Set(occupied);
     for (const [date, n] of rateNights) {
-      booking.set(date, { date, rack: n.price, closed: n.closed || n.availability === 0 });
+      // Rooms on Booking are RentAI's own count, and this push has just made the night free: the Booking call goes
+      // after this one, so Booking may still show the 0 of the cancelled stay. Only a closed rate keeps the night
+      // closed; a night sold on Booking is occupied (below).
+      booking.set(date, { date, rack: n.price, closed: n.closed });
       if (n.booked > 0) occ.add(date);
     }
     return airbnbNights(booking, list, deals, occ, minPrice, own);
@@ -947,9 +951,4 @@ export class AirbnbCalendarService implements OnModuleInit {
       job.finishedAt = new Date().toISOString();
     }
   }
-}
-
-/** Nights from `from` to `to`, both included (yyyy-MM-dd). */
-function spanNights(from: string, to: string): number {
-  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
 }

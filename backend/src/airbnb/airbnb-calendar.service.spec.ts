@@ -856,15 +856,27 @@ describe('AirbnbCalendarService — freed nights reopen (ZODOMUS_AIRBNB_REOPEN_F
     expect(s.listing()!.noPriceNights).toEqual([day(5)]);
   });
 
-  it('still closed, sold or without a price on Booking: closed on Airbnb and still held', async () => {
-    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(5), day(6), day(7), day(8)], planEnd } });
+  it('Booking still shows 0 rooms of the cancelled stay (its push goes after this one): opens all the same', async () => {
+    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(5)], planEnd } });
     s.rateNights.set(day(5), { date: day(5), price: 310, closed: false, booked: 0, availability: 0 });
+    await s.listener()(PID, [{ date: day(5), free: true }]);
+    expect(ops(s)).toEqual([{ dates: [`${day(5)}:${day(5)}`], availability: 'available', dailyPrice: 310 }]);
+    expect(s.listing()!.noPriceNights).toEqual([]);
+  });
+
+  it('rate closed, sold or without a price on Booking: closed on Airbnb (only the sold one is priced)', async () => {
+    const s = setup({ reopen: true, promos: [], listing: { activatedAt: new Date(), noPriceNights: [day(6), day(7), day(8)], planEnd } });
     s.rateNights.set(day(6), { date: day(6), price: 310, closed: true, booked: 0, availability: 1 });
     s.rateNights.set(day(7), { date: day(7), price: 310, closed: false, booked: 1, availability: 0 });
     // day(8): Booking has no night at all.
-    await s.listener()(PID, [5, 6, 7, 8].map((n) => ({ date: day(n), free: true })));
-    expect(ops(s)).toEqual([{ dates: [`${day(5)}:${day(8)}`], availability: 'unavailable' }]);
-    expect(s.listing()!.noPriceNights).toEqual([day(5), day(6), day(7), day(8)]);
+    await s.listener()(PID, [6, 7, 8].map((n) => ({ date: day(n), free: true })));
+    expect(ops(s)).toEqual([
+      { dates: [`${day(6)}:${day(6)}`], availability: 'unavailable' },
+      { dates: [`${day(7)}:${day(7)}`], availability: 'unavailable', dailyPrice: 310 },
+      { dates: [`${day(8)}:${day(8)}`], availability: 'unavailable' },
+    ]);
+    // The sold night got its price on Airbnb (as in a full send): it leaves the held list, the other two stay.
+    expect(s.listing()!.noPriceNights).toEqual([day(6), day(8)]);
   });
 
   it('occupied in RentAI meanwhile: priced but not for sale', async () => {
@@ -892,11 +904,12 @@ describe('AirbnbCalendarService — freed nights reopen (ZODOMUS_AIRBNB_REOPEN_F
     expect(s.listing()!.lastSync).toMatchObject({ kind: 'availability', failedCalls: 1 });
   });
 
-  it('a long push (nightly reconcile) does not read Booking: held nights wait for a full send', async () => {
-    const s = setup({ reopen: true, listing: { activatedAt: new Date(), noPriceNights: [day(5), day(90)], planEnd } });
-    await s.listener()(PID, [{ date: day(5), free: true }, { date: day(90), free: true }]);
+  it('a long push (nightly reconcile) does not read Booking, even for held nights close together', async () => {
+    const s = setup({ reopen: true, listing: { activatedAt: new Date(), noPriceNights: [day(5), day(6)], planEnd } });
+    const year = Array.from({ length: 366 }, (_, i) => ({ date: day(i), free: true }));
+    await s.listener()(PID, year);
     expect(s.dates.bookingRateNights).not.toHaveBeenCalled();
-    expect(s.listing()!.noPriceNights).toEqual([day(5), day(90)]);
+    expect(s.listing()!.noPriceNights).toEqual([day(5), day(6)]);
   });
 
   it('past nights and nights from planEnd on are not priced', async () => {

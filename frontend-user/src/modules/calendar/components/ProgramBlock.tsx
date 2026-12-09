@@ -36,12 +36,13 @@ export const CHANNEL_EDGE: Partial<Record<Reservation['channel'], string>> = {
 
 /**
  * The whole card in the platform's colour too, with its letter (manager 2026-12-09: «непонятно, гости откуда —
- * буквы, может цветами»): Booking blue «B», Airbnb rose «A», as the B / A lines of the property month. The colours
- * are `!important`: planby paints the card background itself. Own bookings keep the plain card.
+ * буквы, может цветами»): Booking blue «B», Airbnb rose «A», as the B / A lines of the property month — a shade
+ * deeper than the pale own (blue-100) and cleaning (rose-100) cards. The colours are `!important`: planby paints
+ * the card background itself. Own bookings keep the plain card.
  */
 const CHANNEL_CARD: Partial<Record<Reservation['channel'], string>> = {
-  booking: 'bg-blue-100! text-blue-950 border border-blue-300 dark:bg-blue-900/70! dark:text-blue-50 dark:border-blue-700',
-  airbnb: 'bg-rose-100! text-rose-950 border border-rose-300 dark:bg-rose-900/60! dark:text-rose-50 dark:border-rose-700',
+  booking: 'bg-blue-200! text-blue-950 dark:bg-blue-800/80! dark:text-blue-50',
+  airbnb: 'bg-rose-200! text-rose-950 dark:bg-rose-800/70! dark:text-rose-50',
 };
 const CHANNEL_LETTER: Partial<Record<Reservation['channel'], { letter: string; className: string }>> = {
   booking: { letter: 'B', className: 'bg-blue-600 text-white' },
@@ -226,6 +227,8 @@ export const ProgramBlock = memo(function ProgramBlock({
       className={cn(
         'box-border flex h-full min-h-[40px] w-full flex-col overflow-hidden rounded-lg border shadow-sm',
         channelCard ?? calendarTimelineCardClasses[status],
+        // Brighter than the pale own / cleaning cards; the border colour is left to the conflict ring below.
+        channelCard && !reservation?.overbookingConflict && (channelOf === 'booking' ? 'border-blue-400 dark:border-blue-600' : 'border-rose-400 dark:border-rose-600'),
         reservation && !reservation.otaInventoryBlock ? CHANNEL_EDGE[reservation.channel] : null,
         reservation?.overbookingConflict &&
           'ring-2 ring-destructive/80 border-destructive dark:ring-red-500/70',

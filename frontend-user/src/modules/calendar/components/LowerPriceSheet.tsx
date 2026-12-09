@@ -106,7 +106,9 @@ export function LowerPriceSheet({
       for (const id of saved) {
         try {
           const pv = await pricingApi.basePrice.previewBooking(id, { from, to });
-          patch(id, { preview: { fingerprint: pv.fingerprint, nights: pv.changes.price + pv.changes.open } });
+          // As in the month: only price changes go, and a range too big for one send is not offered.
+          if (pv.tooMany) patch(id, { previewError: t('rowTooMany') });
+          else patch(id, { preview: { fingerprint: pv.fingerprint, nights: pv.changes.price } });
         } catch (err) {
           patch(id, { previewError: msg(err) });
         }

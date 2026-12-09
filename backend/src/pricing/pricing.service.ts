@@ -133,6 +133,7 @@ export class PricingService {
       guestPrice: f.guestPrice,
       basePrice: f.basePrice,
       autoPrice: f.autoPrice,
+      discounts: f.discounts,
     };
   }
 

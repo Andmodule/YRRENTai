@@ -63,6 +63,8 @@ export function usePricingAccess() {
     basePrice: canManage && status.data?.enabled === true && status.data?.basePrice === true,
     /** «Автоцены» tab (needs «Базовая цена» on the server as well). */
     autoPrice: canManage && status.data?.enabled === true && status.data?.autoPrice === true,
+    /** «Снизить цену» (a cut kept on top of the base price): needs «Базовая цена» too. */
+    discounts: canManage && status.data?.enabled === true && status.data?.basePrice === true && status.data?.discounts === true,
     isLoading: canManage && status.isLoading,
   };
 }

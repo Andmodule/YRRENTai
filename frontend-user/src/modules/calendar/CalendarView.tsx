@@ -804,7 +804,7 @@ export function CalendarView({
                   : tp(basePriceOn ? 'priceSelected' : 'openInMonth')}
               </Link>
             ) : null}
-            {basePriceOn ? (
+            {basePriceOn && pricingAccess.discounts ? (
               <Button
                 type="button"
                 size="sm"
@@ -831,7 +831,7 @@ export function CalendarView({
                 'gap-2 px-3.5 text-white',
                 // Phone, one property: «Цена» is the main button, the discount is next to it.
                 // With «Снизить цену» next to it (or on the phone, one property) the Booking promotion is the quieter button.
-                basePriceOn || (isMobile && selectionInfo.single)
+                (basePriceOn && pricingAccess.discounts) || (isMobile && selectionInfo.single)
                   ? 'border border-zinc-600 bg-transparent hover:bg-zinc-800 dark:hover:bg-zinc-700'
                   : 'bg-blue-600 hover:bg-blue-500',
                 isMobile ? 'h-11 text-[15px]' : 'h-10',

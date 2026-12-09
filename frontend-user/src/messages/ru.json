@@ -2901,6 +2901,7 @@
         "rowBooking": "Booking: изменится {count, plural, one {# ночь} few {# ночи} many {# ночей} other {# ночи}}",
         "rowBookingSame": "Booking: менять нечего",
         "rowBookingError": "Booking не проверен: {error}",
+        "rowTooMany": "слишком много ночей для одной отправки — отправьте из месяца объекта частями",
         "rowSent": "Booking: отправка запущена",
         "rowSendError": "Booking не отправлен: {error}",
         "send": "Отправить в Booking ({count})",
