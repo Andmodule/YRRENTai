@@ -12,12 +12,21 @@ import type { BookingChannel } from '../types';
 import { inSelection, type MonthNight, monthWeeks, type NightSelection } from '../lib/property-month';
 import { useRangeDrag } from './useRangeDrag';
 
-/** Booked nights are tinted by channel, like the bars of the general calendar. */
+/**
+ * Booked nights are tinted by channel with the letter of the platform, like the cards of the general calendar
+ * (manager 2026-12-10: «буквы классно — добавить и в календарь объекта»). Booking and Airbnb a shade deeper than
+ * before: in the dark theme the two pale tints looked alike.
+ */
 const CHANNEL_TONE: Record<BookingChannel, string> = {
-  booking: 'bg-blue-100 text-blue-950 dark:bg-blue-500/20 dark:text-blue-100',
-  airbnb: 'bg-rose-100 text-rose-950 dark:bg-rose-500/20 dark:text-rose-100',
+  booking: 'bg-blue-200 text-blue-950 dark:bg-blue-800/80 dark:text-blue-50',
+  airbnb: 'bg-rose-200 text-rose-950 dark:bg-rose-800/70 dark:text-rose-50',
   direct: 'bg-emerald-100 text-emerald-950 dark:bg-emerald-500/20 dark:text-emerald-100',
   other: 'bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-100',
+};
+/** Same letters and colours as the cards of the general calendar (ProgramBlock). */
+const CHANNEL_LETTER: Partial<Record<BookingChannel, { letter: string; name: string; className: string }>> = {
+  booking: { letter: 'B', name: 'Booking', className: 'bg-blue-600 text-white' },
+  airbnb: { letter: 'A', name: 'Airbnb', className: 'bg-rose-500 text-white' },
 };
 
 /** Discount badge: green only when Booking really shows it; the rest say what is going on. */
@@ -116,6 +125,10 @@ export function MonthGrid({
               const busy = n?.kind === 'booked' || n?.kind === 'blocked';
               const deal = n?.prices?.deal ?? null;
               const row = rows && n && !n.past && !busy ? rows.get(ymd) : undefined;
+              const blocked = n?.kind === 'blocked';
+              // Every night of the stay carries the letter: a later week starts mid-stay without the name.
+              const letter = res && !blocked ? CHANNEL_LETTER[res.channel] : undefined;
+              const dayTitle = format(ymdToDate(ymd), 'EEEE, d MMMM', { locale: dateLocale });
               return (
                 <button
                   key={ymd}
@@ -124,7 +137,7 @@ export function MonthGrid({
                   aria-selected={selected}
                   data-ymd={ymd}
                   onClick={() => onPick(ymd)}
-                  title={format(ymdToDate(ymd), 'EEEE, d MMMM', { locale: dateLocale })}
+                  title={letter && res ? `${dayTitle} · ${letter.name} · ${res.guestName}` : dayTitle}
                   className={cn(
                     'relative flex min-h-[72px] min-w-0 flex-col rounded-lg border p-1 text-left transition-colors sm:min-h-[92px] sm:p-1.5',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -153,11 +166,22 @@ export function MonthGrid({
                   {busy && res ? (
                     <span
                       className={cn(
-                        'mt-1 truncate rounded px-1 text-[10px] font-medium leading-4 sm:text-[11px]',
-                        n?.kind === 'blocked' ? 'bg-zinc-200 text-zinc-800 dark:bg-zinc-700 dark:text-zinc-100' : CHANNEL_TONE[res.channel],
+                        'mt-1 flex min-w-0 items-center gap-0.5 overflow-hidden rounded px-0.5 text-[10px] font-medium leading-4 sm:gap-1 sm:px-1 sm:text-[11px]',
+                        blocked ? 'bg-zinc-200 text-zinc-800 dark:bg-zinc-700 dark:text-zinc-100' : CHANNEL_TONE[res.channel],
                       )}
                     >
-                      {n?.kind === 'blocked' ? t('blockShort') : n?.arrival ? res.guestName : '···'}
+                      {letter ? (
+                        <>
+                          <span
+                            className={cn('shrink-0 rounded-sm px-[3px] text-[9px] font-bold leading-[13px] sm:text-[10px]', letter.className)}
+                            aria-hidden
+                          >
+                            {letter.letter}
+                          </span>
+                          <span className="sr-only">{letter.name}</span>
+                        </>
+                      ) : null}
+                      <span className="min-w-0 truncate">{blocked ? t('blockShort') : n?.arrival ? res.guestName : '···'}</span>
                     </span>
                   ) : n?.kind === 'closed' ? (
                     <span className="mt-1 truncate text-[10px] font-medium text-muted-foreground sm:text-[11px]">{t('closedShort')}</span>
