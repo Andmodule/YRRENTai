@@ -180,6 +180,42 @@ describe('ZodomusSyncService inbound webhook', () => {
     expect(row.overbookingConflictWithBookingId).toBeNull();
   });
 
+  it('«Гость не приехал»: a modification from Booking keeps the no-show and does not flag the resold booking', async () => {
+    const existing = {
+      id: 'b-ota',
+      propertyId: 'prop-1',
+      status: BOOKING_STATUS.NO_SHOW,
+      zodomusReservationId: 'OTA-100',
+      overbookingConflict: false,
+      overbookingConflictWithBookingId: null,
+      overbookingDetectedAt: null,
+    } as BookingEntity;
+    const resold = { id: 'resold-1', guestName: 'New guest', status: BOOKING_STATUS.CONFIRMED } as BookingEntity;
+
+    const { service, saved } = buildService({ existing, overlap: resold, reservation: { status: '2' } });
+
+    await service.processWebhookEvent('ext-prop', 1, 'OTA-100', 2);
+
+    const row = saved[saved.length - 1]!;
+    expect(row.status).toBe(BOOKING_STATUS.NO_SHOW);
+    expect(row.overbookingConflict).toBe(false);
+  });
+
+  it('«Гость не приехал»: a cancellation from Booking still cancels the no-show', async () => {
+    const existing = {
+      id: 'b-ota',
+      propertyId: 'prop-1',
+      status: BOOKING_STATUS.NO_SHOW,
+      zodomusReservationId: 'OTA-100',
+    } as BookingEntity;
+
+    const { service, saved } = buildService({ existing, reservation: { status: 'cancelled' } });
+
+    await service.processWebhookEvent('ext-prop', 1, 'OTA-100', 2);
+
+    expect(saved[saved.length - 1]!.status).toBe(BOOKING_STATUS.CANCELLED);
+  });
+
   it('queue cancel (status 3) cancels locally and schedules delta availability push', async () => {
     const existing = {
       id: 'b-ota',

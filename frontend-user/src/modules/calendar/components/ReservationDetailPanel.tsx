@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
-import { ClipboardList, Copy, Loader2, MessageSquare, TriangleAlert, XCircle } from 'lucide-react';
+import { ClipboardList, Copy, Loader2, MessageSquare, TriangleAlert, Undo2, UserX, XCircle } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { toast } from 'sonner';
 import { isAxiosError } from 'axios';
@@ -14,6 +14,7 @@ import { Select } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { apiClient } from '@/lib/api/client';
+import { getApiErrorMessage } from '@/lib/api/error-message';
 import { cn } from '@/lib/utils';
 import { useDateLocale } from '@/hooks/useDateLocale';
 import { useGuestPrice, usePricingAccess } from '@/modules/pricing/hooks';
@@ -84,8 +85,86 @@ export function ReservationDetailPanelFooter({
     },
   });
 
+  // «Гость не приехал»: the nights from today go back on sale on Booking, the booking stays (server decides when).
+  const [noShowConfirm, setNoShowConfirm] = useState(false);
+  const noShowMutation = useMutation({
+    mutationFn: async (action: 'mark' | 'undo') => {
+      await apiClient.patch(`/bookings/${reservation.uuid}/status`, {
+        status: action === 'mark' ? 'NO_SHOW' : 'CONFIRMED',
+      });
+      return action;
+    },
+    onSuccess: async (action) => {
+      setNoShowConfirm(false);
+      toast.success(action === 'mark' ? t('noShowMarked') : t('noShowUndone'));
+      await queryClient.invalidateQueries({ queryKey: ['calendar'] });
+    },
+    onError: (err: unknown) => {
+      setNoShowConfirm(false);
+      if (isAxiosError(err) && err.response?.status === 502) {
+        toast.error(t('noShowChannelPushError'));
+        void queryClient.invalidateQueries({ queryKey: ['calendar'] });
+        return;
+      }
+      toast.error(getApiErrorMessage(err) ?? t('noShowError'));
+    },
+  });
+
   return (
     <div className="flex flex-col gap-2">
+      {reservation.noShowAction === 'mark' ? (
+        noShowConfirm ? (
+          <div className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+            <p className="text-sm">{t('noShowConfirmBody')}</p>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-10 flex-1"
+                disabled={noShowMutation.isPending}
+                onClick={() => setNoShowConfirm(false)}
+              >
+                {t('noShowConfirmNo')}
+              </Button>
+              <Button
+                type="button"
+                className="min-h-10 flex-1"
+                disabled={noShowMutation.isPending}
+                onClick={() => noShowMutation.mutate('mark')}
+              >
+                {noShowMutation.isPending ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden /> : null}
+                {t('noShowConfirmYes')}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-10 w-full"
+            onClick={() => setNoShowConfirm(true)}
+          >
+            <UserX className="h-4 w-4 shrink-0" aria-hidden />
+            <span className="truncate">{t('noShowMark')}</span>
+          </Button>
+        )
+      ) : null}
+      {reservation.noShowAction === 'undo' ? (
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-10 w-full"
+          disabled={noShowMutation.isPending}
+          onClick={() => noShowMutation.mutate('undo')}
+        >
+          {noShowMutation.isPending ? (
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
+          ) : (
+            <Undo2 className="h-4 w-4 shrink-0" aria-hidden />
+          )}
+          <span className="truncate">{t('noShowUndo')}</span>
+        </Button>
+      ) : null}
       {reservation.fromOta && reservation.status !== 'cancelled' ? (
         <p className="text-xs text-muted-foreground">{t('otaCancelViaChannelHint')}</p>
       ) : null}
@@ -230,7 +309,7 @@ export function ReservationDetailPanel({
   return (
     <div className="space-y-4">
       <span className={cn('inline-flex rounded-full px-2 py-0.5 text-xs font-medium', stClass)}>
-        {t(statusLabelKey[reservation.status])}
+        {reservation.noShow ? t('statusNoShow') : t(statusLabelKey[reservation.status])}
       </span>
       {reservation.overbookingConflict ? (
         <div
