@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Optional,
   NotFoundException,
   BadRequestException,
   ConflictException,
@@ -7,6 +8,7 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { BookingEntity } from './entities/booking.entity';
@@ -33,6 +35,7 @@ import {
 } from './booking-availability.util';
 import { ZODOMUS_BOOKING_FLOW } from '../integrations/zodomus/zodomus-booking-flow.constants';
 import type { OtaInventoryBlockReason } from '../integrations/zodomus/zodomus-inventory.util';
+import { canMarkNoShow, canUndoNoShow, isNoShowResellEnabled } from './booking-no-show.util';
 
 export type BookingConflictPreviewResult = {
   available: boolean;
@@ -63,7 +66,14 @@ export class BookingService {
     private readonly zodomusSync: ZodomusSyncService,
     private readonly calendarGateway: CalendarGateway,
     private readonly guestService: GuestService,
+    @Optional()
+    private readonly config?: ConfigService,
   ) {}
+
+  /** «Гость не приехал» (BOOKING_NO_SHOW_RESELL_ENABLED). */
+  private get noShowResell(): boolean {
+    return this.config ? isNoShowResellEnabled(this.config) : false;
+  }
 
   /**
    * Normalize client datetime to noon-in-property-TZ of the intended calendar day.
@@ -453,10 +463,44 @@ export class BookingService {
     const previous = booking.status as BookingStatus;
     const next = newStatus as BookingStatus;
 
-    if (!isValidTransition(previous, next)) {
+    // «Гость не приехал» / «Гость всё-таки приехал» (BOOKING_NO_SHOW_RESELL_ENABLED).
+    const noShowMark = this.noShowResell && next === BOOKING_STATUS.NO_SHOW;
+    const noShowUndo = this.noShowResell && previous === BOOKING_STATUS.NO_SHOW && next === BOOKING_STATUS.CONFIRMED;
+
+    if (!noShowUndo && !isValidTransition(previous, next)) {
       throw new BadRequestException(
         `Invalid transition from ${previous} to ${next}`,
       );
+    }
+
+    if (noShowMark || noShowUndo) {
+      const prop = await this.propertyService.findOneForUser(booking.propertyId, userId, role);
+      const tz = prop.timezone?.trim() || 'UTC';
+      if (noShowMark && !canMarkNoShow(booking, tz)) {
+        throw new BadRequestException({
+          error: 'NO_SHOW_NOT_ALLOWED',
+          message: 'Отметить «Гость не приехал» можно с дня заезда и пока у брони есть ночи впереди',
+        });
+      }
+      if (noShowUndo) {
+        if (!canUndoNoShow(booking, tz)) {
+          throw new BadRequestException({
+            error: 'NO_SHOW_UNDO_NOT_ALLOWED',
+            message: 'У этой брони больше нет ночей впереди',
+          });
+        }
+        // Nights from today on must still be free: one may have been resold after the no-show.
+        const today = formatCalendarDayInTimezone(new Date(), tz);
+        const from = calendarDayToInstantInTimezone(today, tz);
+        const start = booking.checkIn.getTime() > from.getTime() ? booking.checkIn : from;
+        const clash = await this.findBlockingOverlap(booking.propertyId, start, booking.checkOut, booking.id);
+        if (clash) {
+          throw new ConflictException({
+            error: 'NO_SHOW_UNDO_RESOLD',
+            message: `Ночи уже проданы: бронь ${clash.guestName}, ${formatCalendarDayInTimezone(clash.checkIn, tz)} – ${formatCalendarDayInTimezone(clash.checkOut, tz)}`,
+          });
+        }
+      }
     }
 
     /**
@@ -471,7 +515,7 @@ export class BookingService {
     if (cancelledBy) {
       booking.cancelledBy = cancelledBy;
     }
-    if (next === BOOKING_STATUS.CANCELLED) {
+    if (next === BOOKING_STATUS.CANCELLED || noShowMark) {
       booking.overbookingConflict = false;
       booking.overbookingConflictWithBookingId = null;
       booking.overbookingDetectedAt = null;
@@ -494,7 +538,9 @@ export class BookingService {
     // Inventory only — never treat availability push as OTA reservation cancel authority.
     // Direct cancel: await upstream so OTA nights reopen before response.
     const property = await this.propertyService.findOneForUser(saved.propertyId, userId, role);
-    if (next === BOOKING_STATUS.CANCELLED && this.zodomusSync.isPropertyZodomusLinked(property)) {
+    // A no-show (and taking it back) changes what Booking may sell tonight: send it now, as a cancel does.
+    const reopensNow = next === BOOKING_STATUS.CANCELLED || noShowMark || noShowUndo;
+    if (reopensNow && this.zodomusSync.isPropertyZodomusLinked(property)) {
       try {
         await this.zodomusAvailabilityPush.pushAvailabilityNow(saved.propertyId, {
           dateFromISO: saved.checkIn.toISOString(),
@@ -507,7 +553,9 @@ export class BookingService {
         if (e instanceof HttpException) throw e;
         throw new BadGatewayException({
           error: 'ZODOMUS_AVAILABILITY_PUSH_FAILED',
-          message: 'Booking cancelled locally but Zodomus availability reopen failed',
+          message: noShowMark || noShowUndo
+            ? 'Booking marked locally but Zodomus availability push failed'
+            : 'Booking cancelled locally but Zodomus availability reopen failed',
           upstream: 'zodomus',
           detail: String(e),
         });

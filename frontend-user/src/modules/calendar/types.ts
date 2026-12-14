@@ -78,6 +78,10 @@ export interface Reservation {
   /** Inbound OTA booking overlaps another blocking booking. */
   overbookingConflict?: boolean;
   overbookingConflictWithBookingId?: string | null;
+  /** «Гость не приехал» was marked (server status NO_SHOW; `status` is then `cancelled`). */
+  noShow?: boolean;
+  /** Booking card action (server decides; BOOKING_NO_SHOW_RESELL_ENABLED): mark no-show, take it back, none. */
+  noShowAction?: 'mark' | 'undo' | null;
 }
 
 export interface CalendarDateRange {

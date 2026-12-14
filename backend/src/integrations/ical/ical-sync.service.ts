@@ -1,4 +1,5 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Not, Repository } from 'typeorm';
 import { addDays } from 'date-fns';
@@ -10,6 +11,7 @@ import { parseICal, type ICalEvent } from './ical-parse.util';
 import { generateICal } from './ical-generate.util';
 import { isAirbnbWindowTail, isStoredAirbnbWindowTail } from './ical-airbnb-tail.util';
 import { ZodomusAvailabilityPushService } from '../zodomus/zodomus-availability-push.service';
+import { isNoShowResellEnabled, keepNoShowOnInbound } from '../../booking/booking-no-show.util';
 
 export interface ICalImportResult {
   url: string;
@@ -42,6 +44,8 @@ export class ICalSyncService {
     private readonly bookingRepo: Repository<BookingEntity>,
     @InjectRepository(PropertyEntity)
     private readonly propertyRepo: Repository<PropertyEntity>,
+    @Optional()
+    private readonly config?: ConfigService,
   ) {}
 
   // ── URL management ────────────────────────────────────────────────────────
@@ -273,7 +277,11 @@ export class ICalSyncService {
       existing.checkOut = checkOut;
       existing.guestName = existing.guestName || 'Guest (iCal)';
       if (ev.summary) existing.notes = ev.summary;
-      existing.status = BOOKING_STATUS.CONFIRMED;
+      // «Гость не приехал» stays: the feed keeps showing the stay, the manager has freed its nights.
+      existing.status =
+        this.config && isNoShowResellEnabled(this.config)
+          ? keepNoShowOnInbound(existing.status, BOOKING_STATUS.CONFIRMED)
+          : BOOKING_STATUS.CONFIRMED;
       await this.bookingRepo.save(existing);
       counter.updated += 1;
       return;

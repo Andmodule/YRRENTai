@@ -547,6 +547,7 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
                   setTaskReservation(r);
                 }}
                 zodomusLinked={linked}
+                onNoShowDone={() => setOpenReservation(null)}
               />
             }
           >

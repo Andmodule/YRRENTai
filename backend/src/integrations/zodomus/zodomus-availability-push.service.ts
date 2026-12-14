@@ -18,6 +18,7 @@ import { PropertyEntity } from '../../property/entities/property.entity';
 import { ZodomusService } from './zodomus.service';
 import { isZodomusPermanentMisconfiguration, zodomusErrorFingerprint } from './zodomus-status.util';
 import { AIRBNB_CHANNEL_ID } from './airbnb/airbnb-pilot.util';
+import { isNoShowResellEnabled } from '../../booking/booking-no-show.util';
 
 /** Statuses that do not block inventory on OTAs. */
 const NON_BLOCKING = new Set<string>([BOOKING_STATUS.CANCELLED, BOOKING_STATUS.DECLINED]);
@@ -688,12 +689,23 @@ export class ZodomusAvailabilityPushService implements OnModuleInit, OnModuleDes
     }
 
     const bookings = await this.bookingRepo.find({ where: { propertyId } });
-    const blocking = bookings.filter((b) => !NON_BLOCKING.has(String(b.status)));
+    // «Гость не приехал» (BOOKING_NO_SHOW_RESELL_ENABLED): a no-show frees its nights for resale; off — it blocks as before.
+    const noShowFrees = isNoShowResellEnabled(this.config);
+    const blocking = bookings.filter(
+      (b) => !NON_BLOCKING.has(String(b.status)) && !(noShowFrees && b.status === BOOKING_STATUS.NO_SHOW),
+    );
 
     const days: { key: string; availability: number }[] = nightKeys.map((nightKey) => {
       const occupied = blocking.some((b) => this.nightOverlapsBooking(nightKey, b, tz));
       return { key: nightKey, availability: occupied ? 0 : 1 };
     });
+    // Airbnb does not resell a no-show: its own plan counts a night sold on Booking as occupied, so opening it here
+    // would only last until the next full send. The no-show's nights stay closed there.
+    const noShows = noShowFrees ? bookings.filter((b) => b.status === BOOKING_STATUS.NO_SHOW) : [];
+    const airbnbDays = days.map((d) => ({
+      date: d.key,
+      free: d.availability > 0 && !noShows.some((b) => this.nightOverlapsBooking(d.key, b, tz)),
+    }));
 
     const segments = this.mergeSegments(days, tz);
 
@@ -703,7 +715,7 @@ export class ZodomusAvailabilityPushService implements OnModuleInit, OnModuleDes
     if (this.afterPushListener) {
       const listener = this.afterPushListener;
       void Promise.resolve()
-        .then(() => listener(propertyId, days.map((d) => ({ date: d.key, free: d.availability > 0 }))))
+        .then(() => listener(propertyId, airbnbDays))
         .catch((e) => this.logger.warn(`Airbnb availability after push failed for ${propertyId}: ${e instanceof Error ? e.message : String(e)}`));
     }
 

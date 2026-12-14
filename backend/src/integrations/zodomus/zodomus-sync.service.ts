@@ -49,6 +49,7 @@ import { buildRateNameMapFromRoomRates, pickPrimaryRateId } from './zodomus-room
 import { overlayAvailabilityWindows, overlayReadStart } from './zodomus-overlay-windows.util';
 import { todayInTz } from '../../pricing/pricing-math.util';
 import { AIRBNB_CHANNEL_ID } from './airbnb/airbnb-pilot.util';
+import { isNoShowResellEnabled, keepNoShowOnInbound } from '../../booking/booking-no-show.util';
 
 /** Booking data the calendar shows for one property: closed nights, restrictions, prices (GET /availability). */
 export type CalendarOverlayValue = {
@@ -1249,12 +1250,20 @@ export class ZodomusSyncService {
     row.zodomusReservationId = rid;
     row.zodomusChannelId = channelId;
     row.zodomusSynced = false;
-    row.status = mapZodomusReservationStatus(raw.status);
+    // «Гость не приехал»: Booking still reports the booking as active — keep the manager's no-show.
+    // Flag off: as before, the channel status wins.
+    const inboundStatus = mapZodomusReservationStatus(raw.status);
+    row.status =
+      existing && isNoShowResellEnabled(this.config) ? keepNoShowOnInbound(row.status, inboundStatus) : inboundStatus;
 
     const hint = typeof raw.otaPaymentHint === 'string' ? raw.otaPaymentHint.trim().slice(0, 512) : '';
     row.otaPaymentHint = hint.length > 0 ? hint : null;
 
-    if (row.status === BOOKING_STATUS.CANCELLED || row.status === BOOKING_STATUS.DECLINED) {
+    if (
+      row.status === BOOKING_STATUS.CANCELLED ||
+      row.status === BOOKING_STATUS.DECLINED ||
+      row.status === BOOKING_STATUS.NO_SHOW
+    ) {
       this.applyOverbookingFlag(row, null);
     } else {
       const conflict = await this.findInboundOverlap(property.id, checkIn, checkOut, existing?.id);

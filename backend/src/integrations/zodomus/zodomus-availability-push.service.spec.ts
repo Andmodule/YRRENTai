@@ -84,6 +84,7 @@ function buildService(overrides: {
   horizonDays?: number;
   postGapMs?: number;
   maxPerMinute?: number;
+  noShowResell?: boolean;
 } = {}) {
   const mockSetAvailabilityMultiple = jest.fn().mockResolvedValue(undefined);
   const mockGetRoomRates = jest.fn().mockResolvedValue([{ id: ROOM_ID, name: 'Standard Room' }]);
@@ -106,6 +107,7 @@ function buildService(overrides: {
         ZODOMUS_AVAILABILITY_POST_GAP_MS: overrides.postGapMs ?? 0,
         ZODOMUS_AVAILABILITY_MAX_PER_MINUTE: overrides.maxPerMinute ?? 1000,
         ZODOMUS_AVAILABILITY_PUSH_DEBOUNCE_MS: 50,
+        BOOKING_NO_SHOW_RESELL_ENABLED: overrides.noShowResell ?? false,
         REDIS_URL: undefined,
       };
       return cfg[key];
@@ -271,6 +273,55 @@ describe('ZodomusAvailabilityPushService', () => {
       ];
       expect(freeSegs.every((s) => s.availability === 1)).toBe(true);
       expect(freeSegs).toHaveLength(1);
+    });
+
+    it('«Гость не приехал» on: a NO_SHOW booking frees its nights (1 room over the active Booking booking)', async () => {
+      const { service, mockSetAvailabilityMultiple } = buildService({
+        bookings: [makeBooking(-1, 2, BOOKING_STATUS.NO_SHOW)],
+        horizonDays: 15,
+        noShowResell: true,
+      });
+      await service.pushAvailabilityNow(PROPERTY_ID);
+      const [, , segs] = mockSetAvailabilityMultiple.mock.calls[0] as [unknown, unknown, Array<{ availability: number }>];
+      expect(segs).toHaveLength(1);
+      expect(segs[0]!.availability).toBe(1);
+    });
+
+    it('«Гость не приехал» on: Airbnb keeps the no-show nights closed', async () => {
+      const { service } = buildService({
+        bookings: [makeBooking(-1, 2, BOOKING_STATUS.NO_SHOW)],
+        horizonDays: 5,
+        noShowResell: true,
+      });
+      const listener = jest.fn().mockResolvedValue(undefined);
+      (service as unknown as { afterPushListener: unknown }).afterPushListener = listener;
+      await service.pushAvailabilityNow(PROPERTY_ID);
+      await new Promise((r) => setImmediate(r));
+      const [, sent] = listener.mock.calls[0] as [string, Array<{ date: string; free: boolean }>];
+      expect(sent.slice(0, 2).every((d) => !d.free)).toBe(true);
+      expect(sent.slice(2).every((d) => d.free)).toBe(true);
+    });
+
+    it('«Гость не приехал» off: a NO_SHOW booking keeps blocking, as before', async () => {
+      const { service, mockSetAvailabilityMultiple } = buildService({
+        bookings: [makeBooking(-1, 2, BOOKING_STATUS.NO_SHOW)],
+        horizonDays: 15,
+      });
+      await service.pushAvailabilityNow(PROPERTY_ID);
+      const [, , segs] = mockSetAvailabilityMultiple.mock.calls[0] as [unknown, unknown, Array<{ availability: number }>];
+      expect(segs[0]!.availability).toBe(0);
+    });
+
+    it('«Гость не приехал» on: another confirmed booking on the same nights still blocks (resold night)', async () => {
+      const { service, mockSetAvailabilityMultiple } = buildService({
+        bookings: [makeBooking(-1, 2, BOOKING_STATUS.NO_SHOW), makeBooking(0, 1, BOOKING_STATUS.CONFIRMED)],
+        horizonDays: 15,
+        noShowResell: true,
+      });
+      await service.pushAvailabilityNow(PROPERTY_ID);
+      const [, , segs] = mockSetAvailabilityMultiple.mock.calls[0] as [unknown, unknown, Array<{ availability: number }>];
+      expect(segs[0]!.availability).toBe(0);
+      expect(segs.slice(1).every((x) => x.availability === 1)).toBe(true);
     });
 
     // Airbnb (channel 3) takes its nights through POST /airbnb-calendar (src/airbnb), not this call.

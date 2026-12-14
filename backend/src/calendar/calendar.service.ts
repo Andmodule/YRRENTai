@@ -1,10 +1,12 @@
 import { Injectable, Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { ConfigService } from '@nestjs/config';
 import { Brackets, Repository } from 'typeorm';
 import { addDays, format, parseISO } from 'date-fns';
 import { BookingEntity } from '../booking/entities/booking.entity';
 import { formatCalendarDayInTimezone } from '../booking/booking-availability.util';
 import { liveOverbookingIds } from './calendar-overbooking.util';
+import { bookingNightKeys, canMarkNoShow, canUndoNoShow, isNoShowResellEnabled } from '../booking/booking-no-show.util';
 import { PropertyService } from '../property/property.service';
 import { ZodomusSyncService } from '../integrations/zodomus/zodomus-sync.service';
 import { AriSnapshotService } from '../integrations/zodomus/ari-snapshot/ari-snapshot.service';
@@ -101,6 +103,10 @@ export interface CalendarReservationDto {
   /** Inbound OTA booking overlaps another blocking booking on the property. */
   overbookingConflict: boolean;
   overbookingConflictWithBookingId: string | null;
+  /** «Гость не приехал» was marked (status NO_SHOW; shown as cancelled). */
+  noShow: boolean;
+  /** What the booking card may offer (BOOKING_NO_SHOW_RESELL_ENABLED): mark, take back, or nothing. */
+  noShowAction: 'mark' | 'undo' | null;
 }
 
 @Injectable()
@@ -116,7 +122,14 @@ export class CalendarService {
     @Optional()
     @Inject(forwardRef(() => AriSnapshotService))
     private readonly ariSnapshot?: AriSnapshotService,
+    @Optional()
+    private readonly config?: ConfigService,
   ) {}
+
+  /** «Гость не приехал» (BOOKING_NO_SHOW_RESELL_ENABLED). */
+  private get noShowResell(): boolean {
+    return this.config ? isNoShowResellEnabled(this.config) : false;
+  }
 
   async getCalendarData(
     userId: string,
@@ -197,6 +210,7 @@ export class CalendarService {
         b,
         tzByPropertyId.get(b.propertyId) ?? 'UTC',
         prop,
+        this.noShowResell,
       );
       if (dto.overbookingConflict && !stillOverbooked.has(b.id)) {
         dto.overbookingConflict = false;
@@ -204,6 +218,20 @@ export class CalendarService {
       }
       return dto;
     });
+
+    /**
+     * «Гость не приехал»: Booking still counts the no-show (booked > 0), so its nights would read «closed on the
+     * channel» although RentAI sent a room for them — they are on sale. Not shown as closed (flag on only).
+     */
+    const noShowNightsByProperty = new Map<string, Set<string>>();
+    if (this.noShowResell) {
+      for (const b of bookings) {
+        if (b.status !== 'NO_SHOW') continue;
+        const set = noShowNightsByProperty.get(b.propertyId) ?? new Set<string>();
+        for (const n of bookingNightKeys(b, tzByPropertyId.get(b.propertyId) ?? 'UTC')) set.add(n);
+        noShowNightsByProperty.set(b.propertyId, set);
+      }
+    }
 
     const occupiedByProperty = new Map<string, Set<string>>();
     for (const r of reservations) {
@@ -296,7 +324,8 @@ export class CalendarService {
           ariUnavailable: true,
         };
         const localOcc = occupiedByProperty.get(p.id) ?? new Set();
-        dto.otaBlockedDays = overlay.blockedDays.filter((d) => !localOcc.has(d));
+        const resell = noShowNightsByProperty.get(p.id);
+        dto.otaBlockedDays = overlay.blockedDays.filter((d) => !localOcc.has(d) && !resell?.has(d));
         dto.otaRestrictions = overlay.restrictions;
         dto.otaNightlyPrices = overlay.nightlyPrices;
         dto.otaNightlyPricesFrom = overlay.nightlyPricesFrom;
@@ -435,6 +464,7 @@ export class CalendarService {
         b,
         tzByPropertyId.get(b.propertyId) ?? 'UTC',
         propById.get(b.propertyId),
+        this.noShowResell,
       ),
     );
   }
@@ -444,6 +474,7 @@ export function mapBookingToCalendarDto(
   b: BookingEntity,
   propertyTimezone: string,
   property?: PropertyEntity | null,
+  noShowResell = false,
 ): CalendarReservationDto {
   let currency = (b.currency || '').trim().toUpperCase();
   if (b.zodomusReservationId?.trim() && property) {
@@ -496,6 +527,15 @@ export function mapBookingToCalendarDto(
     chatThreadId: null,
     overbookingConflict: Boolean(b.overbookingConflict),
     overbookingConflictWithBookingId: b.overbookingConflictWithBookingId ?? null,
+    noShow: b.status === 'NO_SHOW',
+    // Only where Booking is connected: elsewhere nothing would go back on sale.
+    noShowAction: !noShowResell || !property || !isNoShowLinked(property)
+      ? null
+      : canMarkNoShow(b, propertyTimezone)
+        ? 'mark'
+        : canUndoNoShow(b, propertyTimezone)
+          ? 'undo'
+          : null,
   };
 }
 
@@ -511,6 +551,11 @@ export function calendarChannelFromBooking(b: Pick<BookingEntity, 'zodomusChanne
   if (zid === 1) return 'booking';
   if (zid === 3) return 'airbnb';
   return 'other';
+}
+
+/** The property sends rooms to Booking (Zodomus id or a channel row) — same test as the calendar's `zodomusLinked`. */
+function isNoShowLinked(p: PropertyEntity): boolean {
+  return Boolean(p.zodomusPropertyId?.trim()) || (p.channelListings?.length ?? 0) > 0;
 }
 
 function mapBookingStatus(s: SharedBookingStatus): CalendarBookingStatus {
