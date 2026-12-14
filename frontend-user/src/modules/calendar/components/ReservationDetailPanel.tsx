@@ -45,12 +45,15 @@ export function ReservationDetailPanelFooter({
   reservation,
   onCreateTask,
   zodomusLinked = false,
+  onNoShowDone,
 }: {
   reservation: Reservation;
   /** Открыть тот же сценарий, что «+» у объекта на доске задач (SmartCreateSheet), с привязкой к брони. */
   onCreateTask: (reservation: Reservation) => void;
   /** Property linked to Zodomus — cancel schedules channel inventory reopen. */
   zodomusLinked?: boolean;
+  /** After «Гость не приехал» / «Гость всё-таки приехал»: a card holding a copy of the booking closes. */
+  onNoShowDone?: () => void;
 }) {
   const t = useTranslations('calendar');
   const queryClient = useQueryClient();
@@ -97,6 +100,7 @@ export function ReservationDetailPanelFooter({
     onSuccess: async (action) => {
       setNoShowConfirm(false);
       toast.success(action === 'mark' ? t('noShowMarked') : t('noShowUndone'));
+      onNoShowDone?.();
       await queryClient.invalidateQueries({ queryKey: ['calendar'] });
     },
     onError: (err: unknown) => {

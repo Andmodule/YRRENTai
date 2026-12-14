@@ -17,7 +17,7 @@ of an active booking, so the night could not be resold at all.
   active on Booking (booked 1, rooms to sell 1), exactly the extranet practice. Past nights are never pushed.
 - **«Гость всё-таки приехал»**: on a NO_SHOW booking with a night ahead, back to CONFIRMED — refused (409) when a
   blocking booking already took one of its nights from today on; rooms are sent again at once.
-- **Channel updates keep it**: a modification from Zodomus or an iCal re-import does not turn NO_SHOW back into
+- **Channel updates keep it** (flag on): a modification from Zodomus or an iCal re-import does not turn NO_SHOW back into
   CONFIRMED (`keepNoShowOnInbound`); a cancellation from the channel still cancels it. The no-show never gets the
   overbooking flag; the resold booking that comes in on its nights does not either (NO_SHOW is not a blocking status).
 - **Calendar**: a NO_SHOW booking shows like a cancelled one (ribbon in the timeline, gone from the month), label
@@ -34,6 +34,12 @@ No buttons; a NO_SHOW booking keeps blocking Booking as before; the API refuses 
 - Price pushes skip nights with booked > 0 (`isOtaFreeNight`): the no-show night sells at the price already on
   Booking; RentAI cannot change it there.
 - Booking itself is not told about the no-show (no Zodomus API for it): mark it in the extranet if needed.
+- Manager reports already left NO_SHOW out of revenue (`manager-reports.service.ts`): the booking and its sum stay in
+  the card, not in the revenue figures.
+- The calendar hides «closed on the channel» on a no-show's nights whatever the reason (the snapshot keeps no reason):
+  a night closed by hand on those dates looks free until the next booking update.
+- The button is offered only where the property sends rooms to Booking (Zodomus id or a channel row).
+- Flag off again: channel updates may turn a NO_SHOW back into CONFIRMED, as before the feature.
 
 ## Enable
 

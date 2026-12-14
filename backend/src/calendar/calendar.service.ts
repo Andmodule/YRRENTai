@@ -528,7 +528,8 @@ export function mapBookingToCalendarDto(
     overbookingConflict: Boolean(b.overbookingConflict),
     overbookingConflictWithBookingId: b.overbookingConflictWithBookingId ?? null,
     noShow: b.status === 'NO_SHOW',
-    noShowAction: !noShowResell
+    // Only where Booking is connected: elsewhere nothing would go back on sale.
+    noShowAction: !noShowResell || !property || !isNoShowLinked(property)
       ? null
       : canMarkNoShow(b, propertyTimezone)
         ? 'mark'
@@ -550,6 +551,11 @@ export function calendarChannelFromBooking(b: Pick<BookingEntity, 'zodomusChanne
   if (zid === 1) return 'booking';
   if (zid === 3) return 'airbnb';
   return 'other';
+}
+
+/** The property sends rooms to Booking (Zodomus id or a channel row) — same test as the calendar's `zodomusLinked`. */
+function isNoShowLinked(p: PropertyEntity): boolean {
+  return Boolean(p.zodomusPropertyId?.trim()) || (p.channelListings?.length ?? 0) > 0;
 }
 
 function mapBookingStatus(s: SharedBookingStatus): CalendarBookingStatus {
