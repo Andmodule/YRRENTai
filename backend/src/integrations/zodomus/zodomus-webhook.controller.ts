@@ -23,6 +23,11 @@ interface ZodomusWebhookBody {
   reservationStatus?: number | string;
 }
 
+/** The webhook body as it may be logged: the shared secret is replaced, whatever the key casing or nesting. */
+function bodyForLog(body: unknown): string {
+  return JSON.stringify(body, (key, value: unknown) => (/^(webhookKey|token)$/i.test(key) ? '***' : value));
+}
+
 /**
  * Public endpoint — no JWT.
  * Zodomus calls this when a reservation is created, modified, or cancelled.
@@ -65,7 +70,7 @@ export class ZodomusWebhookController implements OnModuleInit {
 
     if (expectedKey) {
       if (!incomingKey || incomingKey !== expectedKey) {
-        this.logger.warn(`Zodomus webhook: invalid key — received="${incomingKey.slice(0, 8)}…"`);
+        this.logger.warn(`Zodomus webhook: invalid key — received=${incomingKey ? '***' : '(empty)'}`);
         throw new ForbiddenException('Invalid webhook key');
       }
     }
@@ -80,7 +85,7 @@ export class ZodomusWebhookController implements OnModuleInit {
 
     // Field-validation failures: return 200 so Zodomus doesn't retry bad payloads indefinitely.
     if (!propertyId || !reservationId || !Number.isFinite(channelId)) {
-      this.logger.warn(`Zodomus webhook: missing required fields — ${JSON.stringify(body)}`);
+      this.logger.warn(`Zodomus webhook: missing required fields — ${bodyForLog(body)}`);
       return { ok: true };
     }
 
