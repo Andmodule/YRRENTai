@@ -3,6 +3,9 @@ import { QueryFailedError } from 'typeorm';
 import { AIRBNB_PILOT_PAIRS } from '../integrations/zodomus/airbnb/airbnb-pilot.util';
 import { PropertyAirbnbDealsEntity } from '../pricing/entities/property-airbnb-deals.entity';
 import { PropertyChannelProfileEntity } from '../pricing/entities/property-channel-profile.entity';
+import { ZodomusModule } from '../integrations/zodomus/zodomus.module';
+import { ZODOMUS_CLIENT } from '../integrations/zodomus/zodomus.tokens';
+import { AirbnbModule } from './airbnb.module';
 import { AirbnbDiscountsService } from './airbnb-discounts.service';
 
 const PARK = '0a240ac8-46a3-4a1b-aa09-359b1b560531';
@@ -95,8 +98,33 @@ describe('AirbnbDiscountsService', () => {
     const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
     s.client.get.mockResolvedValue(good([{ ruleType: 'NEW_RULE', thresholdOne: 1, priceChange: -5, priceChangeType: 'PERCENT' }]));
     const v = await s.svc.readNow(USER, PARK);
-    expect(v).toMatchObject({ other: ['NEW_RULE 1 -5 PERCENT'], appliedAt: null });
+    expect(v).toMatchObject({ other: [expect.stringContaining('NEW_RULE')], appliedAt: null });
     expect(s.dataSource.transaction).not.toHaveBeenCalled();
+  });
+
+  it('an empty list wipes hand-typed values never, values RentAI filled in itself — yes', async () => {
+    const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
+    s.client.get.mockResolvedValue(good([]));
+    expect(await s.svc.readNow(USER, PARK)).toMatchObject({ appliedAt: null, error: null });
+    expect(s.dataSource.transaction).not.toHaveBeenCalled();
+    const old = new Date('2026-12-20T05:00:00Z');
+    s.store.set(PARK, { propertyId: PARK, triedAt: old, readAt: old, appliedAt: old, weeklyPct: 12, other: [], error: null });
+    expect((await s.svc.readNow(USER, PARK)).appliedAt).not.toBeNull();
+    expect(s.profile.upsert).toHaveBeenCalledWith(expect.objectContaining({ weeklyPct: null, monthlyPct: null }), expect.anything());
+  });
+
+  it('filling in fails: recorded with an error, so the timer waits 3 hours', async () => {
+    const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
+    s.deals.upsert.mockRejectedValue(new Error('no table'));
+    expect(await s.svc.readNow(USER, PARK)).toMatchObject({ weeklyPct: 10, appliedAt: null, error: 'Прочитано, но заполнить поля не удалось' });
+    await s.svc.tick();
+    expect(s.client.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('wiring: ZodomusModule exports the client (an @Optional token that is not exported arrives as undefined)', () => {
+    expect(Reflect.getMetadata('exports', ZodomusModule)).toContain(ZODOMUS_CLIENT);
+    expect(Reflect.getMetadata('imports', AirbnbModule)).toContain(ZodomusModule);
+    expect(Reflect.getMetadata('providers', AirbnbModule)).toContain(AirbnbDiscountsService);
   });
 
   it.each([

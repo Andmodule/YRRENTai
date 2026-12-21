@@ -597,6 +597,8 @@ function ProfileForm({
         setError(t('fieldError', { field: f.label }));
         return;
       }
+      // The daily Airbnb read may have filled these two in meanwhile: sent only when changed here.
+      if ((f.key === 'weeklyPct' || f.key === 'monthlyPct') && n === profile[f.key]) continue;
       (input as Record<string, number | null>)[f.key] = n;
     }
     if (channel === 'booking') {
@@ -745,7 +747,7 @@ function AirbnbReadBlock({ propertyId }: { propertyId: string }) {
 }
 
 /**
- * Airbnb's own «последняя минута» / «раннее бронирование», copied by hand from Airbnb (RentAI cannot read them).
+ * Airbnb's own «последняя минута» / «раннее бронирование», copied by hand from Airbnb or filled in by the daily read.
  * Only for the guest price shown here and in the A line — RentAI sends Airbnb the same price either way.
  */
 function AirbnbDealsForm({

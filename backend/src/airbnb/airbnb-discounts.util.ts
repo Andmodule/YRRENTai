@@ -53,17 +53,15 @@ function rulesOf(body: unknown): unknown[] | null {
 
 /** Airbnb counts early booking in days; RentAI's field is whole months (30 or 28 days each). */
 function monthsOf(days: number): number | null {
-  const m = days % 30 === 0 ? days / 30 : days % 28 === 0 ? days / 28 : null;
-  return m != null && m >= 1 && m <= 36 ? m : null;
+  const by30 = days % 30 === 0;
+  const by28 = days % 28 === 0;
+  if (by30 === by28) return null; // neither, or both (420 = 14 or 15 months): not guessed
+  const m = by30 ? days / 30 : days / 28;
+  return m >= 1 && m <= 36 ? m : null;
 }
 
 function describe(rule: unknown): string {
-  const r = obj(rule);
-  if (!r) return 'правило не разобрано';
-  const parts = [r.ruleType, r.thresholdOne, r.thresholdTwo, r.priceChange, r.priceChangeType]
-    .filter((v) => typeof v === 'string' || typeof v === 'number')
-    .map(String);
-  return (parts.join(' ') || 'правило не разобрано').slice(0, 120);
+  return (JSON.stringify(rule) ?? String(rule)).slice(0, 200);
 }
 
 /** null — the answer has no list of rules at all: that is not «no discounts». */
@@ -98,7 +96,8 @@ export function parseAirbnbDiscounts(body: unknown): AirbnbDiscountsRead | null 
         known = true;
       }
     }
-    if (!known && other.length < OTHER_MAX) other.push(describe(rule));
+    if (!known) other.push(describe(rule));
   }
+  if (other.length > OTHER_MAX) other.splice(OTHER_MAX, other.length, `и ещё ${other.length - OTHER_MAX}`);
   return { ...out, other };
 }

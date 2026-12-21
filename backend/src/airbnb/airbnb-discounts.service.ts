@@ -114,7 +114,14 @@ export class AirbnbDiscountsService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    if (!this.enabled) return;
+    if (!this.enabled) {
+      if (toBool(this.config.get('ZODOMUS_AIRBNB_READ_DISCOUNTS_ENABLED'), false)) {
+        this.logger.warn(
+          `Airbnb discounts are not read: needs ZODOMUS_ENABLED (client ${this.client ? 'ok' : 'missing'}), ZODOMUS_AIRBNB_ENABLED, ZODOMUS_PROMOTIONS_ENABLED, ZODOMUS_PROMOTIONS_GUEST_PRICE_ENABLED`,
+        );
+      }
+      return;
+    }
     this.logger.log(`Airbnb discounts are read daily (dryRun=${this.dryRun})`);
     this.timers = [setTimeout(() => void this.tick(), FIRST_TICK_MS), setInterval(() => void this.tick(), TICK_MS)];
     for (const t of this.timers) t.unref();
@@ -210,22 +217,34 @@ export class AirbnbDiscountsService implements OnModuleInit, OnModuleDestroy {
     }
     Object.assign(row, parsed, { readAt: row.triedAt, appliedAt: null });
     // A rule RentAI does not know may be one of these discounts in another form: filling in could wipe a right value.
-    if (this.dryRun || parsed.other.length > 0) return this.reads.save(row);
-    row.appliedAt = row.triedAt;
+    // An empty list clears the fields only if RentAI filled them before: the first one may just mean that Airbnb
+    // keeps the discounts elsewhere in the answer, and would wipe what was typed in by hand.
+    const empty = (Object.keys(NO_AIRBNB_DISCOUNTS) as (keyof AirbnbDiscounts)[]).every((k) => parsed[k] == null);
+    const filledBefore = prev?.appliedAt != null;
+    if (this.dryRun || parsed.other.length > 0 || (empty && !filledBefore)) {
+      return this.reads.save(row);
+    }
     const withDeals = toBool(this.config.get('ZODOMUS_PROMOTIONS_AIRBNB_DEALS_ENABLED'), false);
-    await this.dataSource.transaction(async (m) => {
-      const { weeklyPct, monthlyPct, lastMinutePct, lastMinuteDays, earlyBirdPct, earlyBirdMonths } = parsed;
-      await m
-        .getRepository(PropertyChannelProfileEntity)
-        .upsert({ propertyId, channel: 'airbnb', weeklyPct, monthlyPct }, ['propertyId', 'channel']);
-      if (withDeals) {
+    const applied = { ...row, appliedAt: row.triedAt };
+    try {
+      await this.dataSource.transaction(async (m) => {
+        const { weeklyPct, monthlyPct, lastMinutePct, lastMinuteDays, earlyBirdPct, earlyBirdMonths } = parsed;
         await m
-          .getRepository(PropertyAirbnbDealsEntity)
-          .upsert({ propertyId, lastMinutePct, lastMinuteDays, earlyBirdPct, earlyBirdMonths }, ['propertyId']);
-      }
-      await m.getRepository(PropertyAirbnbDiscountReadEntity).save(row);
-    });
-    return row;
+          .getRepository(PropertyChannelProfileEntity)
+          .upsert({ propertyId, channel: 'airbnb', weeklyPct, monthlyPct }, ['propertyId', 'channel']);
+        if (withDeals) {
+          await m
+            .getRepository(PropertyAirbnbDealsEntity)
+            .upsert({ propertyId, lastMinutePct, lastMinuteDays, earlyBirdPct, earlyBirdMonths }, ['propertyId']);
+        }
+        await m.getRepository(PropertyAirbnbDiscountReadEntity).save(applied);
+      });
+    } catch (e) {
+      // Recorded, so that Zodomus is asked again in 3 hours and not at every tick.
+      this.logger.warn(`Airbnb discounts of ${propertyId} not filled in: ${e instanceof Error ? e.message : String(e)}`);
+      return this.reads.save({ ...row, error: 'Прочитано, но заполнить поля не удалось' });
+    }
+    return applied;
   }
 
   private toView(row: PropertyAirbnbDiscountReadEntity | null, available: boolean): AirbnbDiscountsView {

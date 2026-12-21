@@ -2,7 +2,7 @@ import { Check, Column, Entity, JoinColumn, ManyToOne, PrimaryColumn, UpdateDate
 import { PropertyEntity } from '../../property/entities/property.entity';
 
 /**
- * Discounts set up in Airbnb itself, typed in by hand (RentAI cannot read them): «Бронирование в последнюю минуту»
+ * Discounts set up in Airbnb itself, typed in by hand or read by src/airbnb/airbnb-discounts.service.ts: «Бронирование в последнюю минуту»
  * and «Раннее бронирование». Only to show what the guest pays — RentAI sends Airbnb the same price either way,
  * Airbnb takes these off by itself. A null percent = not set.
  */

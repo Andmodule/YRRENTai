@@ -52,6 +52,7 @@ describe('parseAirbnbDiscounts', () => {
     ['last minute over 28 days', rule(LAST, 29, -10)],
     ['last minute, negative days', rule(LAST, -1, -10)],
     ['early booking, not whole months', rule(EARLY, 45, -5)],
+    ['early booking, 420 days = 14 or 15 months', rule(EARLY, 420, -5)],
     ['early booking, 0 days', rule(EARLY, 0, -5)],
     ['early booking over 36 months', rule(EARLY, 37 * 30, -5)],
     ['unknown type', rule('SEASONAL', 7, -10)],
@@ -74,7 +75,7 @@ describe('parseAirbnbDiscounts', () => {
   });
 
   it('a second rule of the same kind is reported, the list of others is capped', () => {
-    expect(parseAirbnbDiscounts(answer([rule(LAST, 3, -10), rule(LAST, 14, -5)]))).toMatchObject({ lastMinuteDays: 3, other: [`${LAST} 14 -5 PERCENT`] });
-    expect(parseAirbnbDiscounts(answer(Array(30).fill('x')))!.other).toHaveLength(10);
+    expect(parseAirbnbDiscounts(answer([rule(LAST, 3, -10), rule(LAST, 14, -5)]))).toMatchObject({ lastMinuteDays: 3, other: [JSON.stringify(rule(LAST, 14, -5))] });
+    expect(parseAirbnbDiscounts(answer(Array(30).fill('x')))!.other.slice(9)).toEqual(['"x"', 'и ещё 20']);
   });
 });
