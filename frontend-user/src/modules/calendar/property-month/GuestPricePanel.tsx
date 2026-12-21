@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { getApiErrorMessage } from '@/lib/api/error-message';
 import { cn } from '@/lib/utils';
-import { useGuestPrice, useGuestPriceMutations } from '@/modules/pricing/hooks';
+import { useAirbnbDiscounts, useGuestPrice, useGuestPriceMutations, useReadAirbnbDiscounts } from '@/modules/pricing/hooks';
 import type { BasePriceOverview, ChannelProfile, ChannelProfileInput, GuestPriceChannel, AirbnbDeals } from '@/modules/pricing/api';
 import {
   airbnbStayInput,
@@ -397,7 +397,7 @@ export function GuestPricePanel({
         <div className="space-y-4 rounded-lg bg-muted/50 p-3">
           {(['booking', 'airbnb'] as const).map((channel) => (
             <ProfileForm
-              key={`${channel}|${profiles[channel].isDefault}`}
+              key={`${channel}|${profiles[channel].isDefault}|${profiles[channel].weeklyPct}|${profiles[channel].monthlyPct}`}
               channel={channel}
               profile={profiles[channel]}
               pending={mutations.saveProfile.isPending && mutations.saveProfile.variables?.channel === channel}
@@ -412,6 +412,7 @@ export function GuestPricePanel({
               }
             />
           ))}
+          <AirbnbReadBlock propertyId={propertyId} />
           {data.data?.airbnbDealsEnabled ? (
             <AirbnbDealsForm
               key={JSON.stringify(data.data.airbnbDeals ?? null)}
@@ -596,6 +597,8 @@ function ProfileForm({
         setError(t('fieldError', { field: f.label }));
         return;
       }
+      // The daily Airbnb read may have filled these two in meanwhile: sent only when changed here.
+      if ((f.key === 'weeklyPct' || f.key === 'monthlyPct') && n === profile[f.key]) continue;
       (input as Record<string, number | null>)[f.key] = n;
     }
     if (channel === 'booking') {
@@ -682,8 +685,69 @@ function ProfileForm({
   );
 }
 
+/** What Airbnb itself has as discounts, read by the server once a day. Hidden while the switch is off. */
+function AirbnbReadBlock({ propertyId }: { propertyId: string }) {
+  const t = useTranslations('calendar.propertyMonth.guestPrice.airbnbRead');
+  const locale = useLocale();
+  const { data } = useAirbnbDiscounts(propertyId);
+  const read = useReadAirbnbDiscounts(propertyId);
+  if (!data?.enabled || !data.available) return null;
+  const when = (iso: string) =>
+    new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+  const lines = [
+    data.weeklyPct != null ? t('weekly', { pct: data.weeklyPct }) : null,
+    data.monthlyPct != null ? t('monthly', { pct: data.monthlyPct }) : null,
+    data.lastMinutePct != null ? t('lastMinute', { pct: data.lastMinutePct, days: data.lastMinuteDays ?? 0 }) : null,
+    data.earlyBirdPct != null ? t('earlyBird', { pct: data.earlyBirdPct, months: data.earlyBirdMonths ?? 0 }) : null,
+  ].filter((x): x is string => x != null);
+  return (
+    <div className="space-y-2 border-t border-border pt-3 text-xs">
+      <h4 className="text-sm font-semibold">{t('title')}</h4>
+      {data.readAt ? (
+        <>
+          {lines.length > 0 ? (
+            <ul className="space-y-0.5">
+              {lines.map((l) => (
+                <li key={l}>{l}</li>
+              ))}
+            </ul>
+          ) : data.other.length === 0 ? (
+            <p>{t('none')}</p>
+          ) : null}
+          {data.other.length > 0 ? (
+            <div className="text-amber-700 dark:text-amber-400">
+              <p>{t('other')}</p>
+              <ul className="break-words">
+                {data.other.map((o, i) => (
+                  <li key={i}>{o}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <p className="text-muted-foreground">
+            {t('readAt', { date: when(data.readAt) })} {data.appliedAt === data.readAt ? t('applied') : t('shownOnly')}
+          </p>
+        </>
+      ) : (
+        <p className="text-muted-foreground">{t('never')}</p>
+      )}
+      {data.error ? <p className="text-destructive">{data.error}</p> : null}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={read.isPending}
+        onClick={() => read.mutate(undefined, { onError: (e) => toast.error(getApiErrorMessage(e) ?? t('readError')) })}
+      >
+        {read.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
+        {t('readNow')}
+      </Button>
+    </div>
+  );
+}
+
 /**
- * Airbnb's own «последняя минута» / «раннее бронирование», copied by hand from Airbnb (RentAI cannot read them).
+ * Airbnb's own «последняя минута» / «раннее бронирование», copied by hand from Airbnb or filled in by the daily read.
  * Only for the guest price shown here and in the A line — RentAI sends Airbnb the same price either way.
  */
 function AirbnbDealsForm({

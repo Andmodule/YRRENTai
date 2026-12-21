@@ -267,6 +267,22 @@ const zodomusEnvFields = z.object({
     .default('false')
     .transform((v) => v === 'true' || v === '1' || v === 'yes'),
   /**
+   * Discounts set up in Airbnb (weekly, monthly, last minute, early booking) are read once a day for the pilot
+   * listings (GET only) and shown in «Настройки площадок». Off by default. Needs ZODOMUS_AIRBNB_ENABLED,
+   * ZODOMUS_PROMOTIONS_GUEST_PRICE_ENABLED and the migration 1779300000000-airbnb-discount-reads.
+   */
+  ZODOMUS_AIRBNB_READ_DISCOUNTS_ENABLED: z
+    .enum(['true', 'false', '1', '0', 'yes', 'no'])
+    .default('false')
+    .transform((v) => v === 'true' || v === '1' || v === 'yes'),
+  /** «Только показывать» (default true): what was read is shown but does not replace the hand-typed discounts. */
+  ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: z
+    .enum(['true', 'false', '1', '0', 'yes', 'no'])
+    .default('true')
+    .transform((v) => v === 'true' || v === '1' || v === 'yes'),
+  /** RentAI property ids to read, comma-separated; empty = every pilot listing. */
+  ZODOMUS_AIRBNB_READ_DISCOUNTS_PROPERTY_IDS: z.string().optional(),
+  /**
    * «Гость не приехал» in the booking card: a confirmed booking whose stay has started is marked NO_SHOW and its
    * nights from today go back on sale on Booking (1 room over the still-active booking, as the manager does in the
    * extranet), «Гость всё-таки приехал» takes it back while the nights are not resold. Off by default: no buttons,

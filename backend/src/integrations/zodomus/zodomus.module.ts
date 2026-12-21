@@ -64,6 +64,8 @@ import { AriSnapshotService } from './ari-snapshot/ari-snapshot.service';
     AriSnapshotService,
   ],
   exports: [
+    // src/airbnb reads Airbnb's discounts with it (an @Optional token that is not exported arrives as undefined).
+    ZODOMUS_CLIENT,
     ZodomusService,
     ZodomusSyncService,
     ZodomusAvailabilityPushService,
