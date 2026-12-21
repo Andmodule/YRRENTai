@@ -14,6 +14,11 @@ import { ZodomusAirbnbListingEntity } from './airbnb-listing.entity';
 import { AirbnbCalendarService } from './airbnb-calendar.service';
 import { AirbnbOwnPriceService } from './airbnb-own-price.service';
 import { AirbnbCalendarController } from './airbnb-calendar.controller';
+import { PropertyChannelProfileEntity } from '../pricing/entities/property-channel-profile.entity';
+import { PropertyAirbnbDealsEntity } from '../pricing/entities/property-airbnb-deals.entity';
+import { PropertyAirbnbDiscountReadEntity } from './airbnb-discount-read.entity';
+import { AirbnbDiscountsService } from './airbnb-discounts.service';
+import { AirbnbDiscountsController } from './airbnb-discounts.controller';
 
 /**
  * Airbnb through Zodomus — the pilot listing's activation and calendar (ZODOMUS_AIRBNB_ENABLED, off by default).
@@ -30,12 +35,15 @@ import { AirbnbCalendarController } from './airbnb-calendar.controller';
       PropertyPriceDiscountEntity,
       PropertyChannelPricingEntity,
       PropertyChannelNightPriceEntity,
+      PropertyChannelProfileEntity,
+      PropertyAirbnbDealsEntity,
+      PropertyAirbnbDiscountReadEntity,
     ]),
     ZodomusModule,
     CalendarDatesModule,
     PropertyModule,
   ],
-  controllers: [AirbnbCalendarController],
-  providers: [AirbnbCalendarService, AirbnbOwnPriceService],
+  controllers: [AirbnbCalendarController, AirbnbDiscountsController],
+  providers: [AirbnbCalendarService, AirbnbOwnPriceService, AirbnbDiscountsService],
 })
 export class AirbnbModule {}

@@ -208,6 +208,27 @@ export function useGuestPrice(propertyId: string, from: string, to: string, enab
   });
 }
 
+/** Discounts read from Airbnb; the server answers from its database. */
+export function useAirbnbDiscounts(propertyId: string) {
+  return useQuery({
+    queryKey: ['pricing', 'airbnb-discounts', propertyId],
+    queryFn: () => pricingApi.airbnbDiscounts.get(propertyId),
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useReadAirbnbDiscounts(propertyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => pricingApi.airbnbDiscounts.read(propertyId),
+    onSuccess: (view) => {
+      qc.setQueryData(['pricing', 'airbnb-discounts', propertyId], view);
+      void qc.invalidateQueries({ queryKey: pricingKeys.guestPrice(propertyId) });
+    },
+  });
+}
+
 export function useGuestPriceMutations(propertyId: string) {
   const qc = useQueryClient();
   const refresh = () => void qc.invalidateQueries({ queryKey: pricingKeys.guestPrice(propertyId) });

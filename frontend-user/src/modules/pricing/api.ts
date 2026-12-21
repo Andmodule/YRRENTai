@@ -140,6 +140,23 @@ export interface AirbnbDeals {
   earlyBirdMonths: number | null;
 }
 
+/** Discounts read from Airbnb (GET only). `enabled` false = the switch is off: the block is hidden. */
+export interface AirbnbDiscountsRead extends AirbnbDeals {
+  enabled: boolean;
+  /** The property's listing is connected and may be read. */
+  available: boolean;
+  /** Shown only; false = they also fill in the fields below. */
+  dryRun: boolean;
+  triedAt: string | null;
+  readAt: string | null;
+  appliedAt: string | null;
+  weeklyPct: number | null;
+  monthlyPct: number | null;
+  /** Airbnb rules RentAI does not know, as sent. */
+  other: string[];
+  error: string | null;
+}
+
 export interface ObservationInput {
   channel: GuestPriceChannel;
   scenario: 'min' | 'regular';
@@ -560,5 +577,9 @@ export const pricingApi = {
       unwrap<AirbnbDeals | null>(apiClient.put(`/pricing/guest-price/${propertyId}/airbnb-deals`, input)),
     addObservation: (propertyId: string, input: ObservationInput) =>
       unwrap<PriceObservation>(apiClient.post(`/pricing/guest-price/${propertyId}/observations`, input)),
+  },
+  airbnbDiscounts: {
+    get: (propertyId: string) => unwrap<AirbnbDiscountsRead>(apiClient.get(`/pricing/airbnb-discounts/${propertyId}`)),
+    read: (propertyId: string) => unwrap<AirbnbDiscountsRead>(apiClient.post(`/pricing/airbnb-discounts/${propertyId}/read`)),
   },
 };

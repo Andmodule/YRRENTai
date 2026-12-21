@@ -127,3 +127,49 @@ INSERT INTO "migrations" ("timestamp", "name") VALUES (1779100000000, 'PricingAi
   — это исправление ошибки, флагом не закрыто).
 - Включение: `ZODOMUS_AIRBNB_REOPEN_FREED_NIGHTS=true` на Render; проверить на одной настоящей отмене (Airbnb →
   «Подключение Airbnb» → «Последняя отправка» и календарь объявления).
+
+# Скидки, прочитанные из Airbnb (2026-12-21, по умолчанию выкл.)
+
+RentAI раз в сутки читает скидки, которые стоят в самом Airbnb (неделя, месяц, последняя минута, раннее
+бронирование): `GET /airbnb-pricing-settings`. В Airbnb ничего не отправляет. Только объявления пилота, и только
+подключённые. Показ — «Цена для гостя» → «Настройки площадок» → «Скидки, прочитанные из Airbnb», кнопка
+«Прочитать сейчас».
+
+- `ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN=true` (по умолчанию): только показывает. `false`: ещё и заполняет поля
+  «неделя», «месяц», «последняя минута», «раннее»; введённое руками заменяется. Уборка и остальное не меняются.
+- Эти поля — только для показа цены гостя, на отправляемые цены не влияют.
+- Незнакомое правило Airbnb: показывается как есть, поля не заполняются. Ошибка или ответ без списка скидок:
+  остаются прежние значения, повтор через 3 часа.
+- Сервер на бесплатном тарифе засыпает, поэтому расписание — «прошло больше суток», а не час дня.
+- Не проверено на настоящем ответе: в документе Zodomus пример только за длину проживания; имена правил
+  `BOOKED_WITHIN_AT_MOST_X_DAYS` и `BOOKED_BEYOND_AT_LEAST_X_DAYS` взяты из API Airbnb.
+
+Включить:
+
+1. SQL в Neon:
+
+```sql
+CREATE TABLE IF NOT EXISTS "property_airbnb_discount_reads" (
+  "propertyId" uuid NOT NULL,
+  "triedAt" TIMESTAMP WITH TIME ZONE NOT NULL,
+  "readAt" TIMESTAMP WITH TIME ZONE,
+  "weeklyPct" smallint,
+  "monthlyPct" smallint,
+  "lastMinutePct" smallint,
+  "lastMinuteDays" smallint,
+  "earlyBirdPct" smallint,
+  "earlyBirdMonths" smallint,
+  "other" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "appliedAt" TIMESTAMP WITH TIME ZONE,
+  "error" varchar(300),
+  CONSTRAINT "PK_property_airbnb_discount_reads" PRIMARY KEY ("propertyId"),
+  CONSTRAINT "FK_property_airbnb_discount_reads_property" FOREIGN KEY ("propertyId") REFERENCES "properties"("id") ON DELETE CASCADE
+);
+INSERT INTO "migrations" ("timestamp", "name") VALUES (1779300000000, 'AirbnbDiscountReads1779300000000');
+```
+
+2. На Render: `ZODOMUS_AIRBNB_READ_DISCOUNTS_ENABLED=true` и
+   `ZODOMUS_AIRBNB_READ_DISCOUNTS_PROPERTY_IDS=0a240ac8-46a3-4a1b-aa09-359b1b560531` (Park Mokotow).
+3. Сверить блок с Airbnb. Совпало — убрать `..._PROPERTY_IDS` (все 5), затем `..._DRY_RUN=false`.
+
+Откат: `ZODOMUS_AIRBNB_READ_DISCOUNTS_ENABLED=false`; заполненные поля остаются, их можно править руками.
