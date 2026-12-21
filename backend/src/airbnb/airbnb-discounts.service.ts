@@ -20,7 +20,7 @@ import { PropertyChannelProfileEntity } from '../pricing/entities/property-chann
 import { PropertyService } from '../property/property.service';
 import { ZodomusAirbnbListingEntity } from './airbnb-listing.entity';
 import { PropertyAirbnbDiscountReadEntity } from './airbnb-discount-read.entity';
-import { NO_AIRBNB_DISCOUNTS, parseAirbnbDiscounts, type AirbnbDiscounts } from './airbnb-discounts.util';
+import { NO_AIRBNB_DISCOUNTS, parseAirbnbDiscounts, type AirbnbDiscounts, type AirbnbStayDiscount } from './airbnb-discounts.util';
 
 /** The free Render plan sleeps, so «once a day» is «older than a day», looked at often — not a fixed hour. */
 const TICK_MS = 15 * 60_000;
@@ -40,6 +40,7 @@ export type AirbnbDiscountsView = AirbnbDiscounts & {
   triedAt: string | null;
   readAt: string | null;
   appliedAt: string | null;
+  stayDiscounts: AirbnbStayDiscount[];
   other: string[];
   error: string | null;
 };
@@ -208,7 +209,10 @@ export class AirbnbDiscountsService implements OnModuleInit, OnModuleDestroy {
       return this.reads.save({ ...row, error: 'Airbnb не ответил, попробуем позже' });
     }
     const parsed = parseAirbnbDiscounts(body);
-    const empty = parsed != null && (Object.keys(NO_AIRBNB_DISCOUNTS) as (keyof AirbnbDiscounts)[]).every((k) => parsed[k] == null);
+    const empty =
+      parsed != null &&
+      parsed.stayDiscounts.length === 0 &&
+      (Object.keys(NO_AIRBNB_DISCOUNTS) as (keyof AirbnbDiscounts)[]).every((k) => parsed[k] == null);
     if (!parsed || (empty && parsed.other.length === 0)) {
       // Field names only (no values): enough to see where the discounts are if the format differs.
       const keys = (v: unknown) => (v && typeof v === 'object' ? Object.keys(v).slice(0, 30).join(',') : typeof v);
@@ -231,10 +235,13 @@ export class AirbnbDiscountsService implements OnModuleInit, OnModuleDestroy {
     const applied = { ...row, appliedAt: row.triedAt };
     try {
       await this.dataSource.transaction(async (m) => {
-        const { weeklyPct, monthlyPct, lastMinutePct, lastMinuteDays, earlyBirdPct, earlyBirdMonths } = parsed;
+        const { weeklyPct, monthlyPct, lastMinutePct, lastMinuteDays, earlyBirdPct, earlyBirdMonths, stayDiscounts } = parsed;
         await m
           .getRepository(PropertyChannelProfileEntity)
-          .upsert({ propertyId, channel: 'airbnb', weeklyPct, monthlyPct }, ['propertyId', 'channel']);
+          .upsert(
+            { propertyId, channel: 'airbnb', weeklyPct, monthlyPct, stayDiscounts: stayDiscounts.length ? stayDiscounts : null },
+            ['propertyId', 'channel'],
+          );
         if (withDeals) {
           await m
             .getRepository(PropertyAirbnbDealsEntity)
@@ -264,6 +271,7 @@ export class AirbnbDiscountsService implements OnModuleInit, OnModuleDestroy {
       lastMinuteDays: row?.lastMinuteDays ?? null,
       earlyBirdPct: row?.earlyBirdPct ?? null,
       earlyBirdMonths: row?.earlyBirdMonths ?? null,
+      stayDiscounts: row?.stayDiscounts ?? [],
       other: row?.other ?? [],
       error: row?.error ?? null,
     };

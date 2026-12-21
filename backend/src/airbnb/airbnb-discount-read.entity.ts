@@ -1,5 +1,6 @@
 import { Column, Entity, JoinColumn, ManyToOne, PrimaryColumn } from 'typeorm';
 import { PropertyEntity } from '../property/entities/property.entity';
+import type { AirbnbStayDiscount } from './airbnb-discounts.util';
 
 /**
  * What Airbnb itself has as the listing's discounts, last time RentAI read them (GET /airbnb-pricing-settings).
@@ -39,6 +40,10 @@ export class PropertyAirbnbDiscountReadEntity {
 
   @Column({ type: 'smallint', nullable: true })
   earlyBirdMonths!: number | null;
+
+  /** «Продолжительность поездки» other than 7 / 28 nights (migration 1779400000000). */
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
+  stayDiscounts!: AirbnbStayDiscount[];
 
   /** Rules RentAI does not know: shown, and nothing is filled in while there are any. */
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })

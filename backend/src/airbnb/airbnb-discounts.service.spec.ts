@@ -81,10 +81,21 @@ describe('AirbnbDiscountsService', () => {
   it('dry run off: fills in only the discount fields of the Airbnb profile and the deals', async () => {
     const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
     const v = await s.svc.readNow(USER, PARK);
-    expect(s.profile.upsert).toHaveBeenCalledWith({ propertyId: PARK, channel: 'airbnb', weeklyPct: 10, monthlyPct: null }, ['propertyId', 'channel']);
+    expect(s.profile.upsert).toHaveBeenCalledWith(
+      { propertyId: PARK, channel: 'airbnb', weeklyPct: 10, monthlyPct: null, stayDiscounts: null }, ['propertyId', 'channel']);
     expect(s.deals.upsert).toHaveBeenCalledWith(
       { propertyId: PARK, lastMinutePct: null, lastMinuteDays: null, earlyBirdPct: null, earlyBirdMonths: null }, ['propertyId']);
     expect(v.appliedAt).not.toBeNull();
+  });
+
+  it('a length-of-stay discount alone: shown, filled in, and it is not «no discounts»', async () => {
+    const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
+    s.client.get.mockResolvedValue(good([{ ruleType: 'STAYED_AT_LEAST_X_DAYS', thresholdOne: 3, priceChange: -10, priceChangeType: 'PERCENT' }]));
+    const v = await s.svc.readNow(USER, PARK);
+    expect(v).toMatchObject({ stayDiscounts: [{ nights: 3, pct: 10 }], other: [], weeklyPct: null });
+    expect(v.appliedAt).toBe(v.readAt);
+    expect(s.profile.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ stayDiscounts: [{ nights: 3, pct: 10 }], weeklyPct: null }), ['propertyId', 'channel']);
   });
 
   it('dry run off, deals flag off: its table is not touched', async () => {

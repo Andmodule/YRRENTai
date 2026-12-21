@@ -157,16 +157,32 @@ export function bookingNightDiscounts(p: {
 }
 
 /**
- * Airbnb length-of-stay discount: monthly from 28 nights, weekly from 7, none below.
- * Airbnb applies it to the nightly subtotal only — fees stay whole.
+ * Airbnb length-of-stay discount: one of them, the one with the most nights the stay reaches — monthly (28),
+ * weekly (7) or a «Продолжительность поездки» one (`stayDiscounts`). Airbnb applies it to the nights only.
+ * Which one wins when several are reached is not checked against Airbnb: the longest is assumed.
  */
+export function airbnbLengthOfStayRule(
+  nights: number,
+  p: { weeklyPct?: number | null; monthlyPct?: number | null; stayDiscounts?: readonly { nights: number; pct: number }[] | null },
+): { nights: number; pct: number } | null {
+  const rules = [
+    { nights: 28, pct: p.monthlyPct ?? 0 },
+    { nights: 7, pct: p.weeklyPct ?? 0 },
+    ...(p.stayDiscounts ?? []).filter((s) => s.nights !== 7 && s.nights !== 28),
+  ];
+  let best: { nights: number; pct: number } | null = null;
+  for (const r of rules) if (r.pct > 0 && r.nights <= nights && (!best || r.nights > best.nights)) best = r;
+  return best;
+}
+
 export function airbnbLengthOfStayDiscount(
   nights: number,
-  p: { weeklyPct?: number | null; monthlyPct?: number | null },
+  p: { weeklyPct?: number | null; monthlyPct?: number | null; stayDiscounts?: readonly { nights: number; pct: number }[] | null },
 ): GuestDiscount | null {
-  if (nights >= 28 && p.monthlyPct) return { kind: 'length_of_stay', label: 'Скидка за месяц', pct: p.monthlyPct };
-  if (nights >= 7 && p.weeklyPct) return { kind: 'length_of_stay', label: 'Скидка за неделю', pct: p.weeklyPct };
-  return null;
+  const r = airbnbLengthOfStayRule(nights, p);
+  if (!r) return null;
+  const label = r.nights === 28 ? 'Скидка за месяц' : r.nights === 7 ? 'Скидка за неделю' : `Скидка от ${r.nights} ночей`;
+  return { kind: 'length_of_stay', label, pct: r.pct };
 }
 
 /** Nights whose room price after every discount falls below the property minimum. */

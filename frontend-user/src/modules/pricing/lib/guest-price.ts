@@ -104,13 +104,33 @@ export function guestPriceBreakdown(input: GuestPriceInput): GuestPriceBreakdown
   };
 }
 
+/**
+ * Airbnb length-of-stay discount: one of them, the one with the most nights the stay reaches — monthly (28),
+ * weekly (7) or a «Продолжительность поездки» one (`stayDiscounts`). Airbnb applies it to the nights only.
+ * Which one wins when several are reached is not checked against Airbnb: the longest is assumed.
+ */
+export function airbnbLengthOfStayRule(
+  nights: number,
+  p: { weeklyPct?: number | null; monthlyPct?: number | null; stayDiscounts?: readonly { nights: number; pct: number }[] | null },
+): { nights: number; pct: number } | null {
+  const rules = [
+    { nights: 28, pct: p.monthlyPct ?? 0 },
+    { nights: 7, pct: p.weeklyPct ?? 0 },
+    ...(p.stayDiscounts ?? []).filter((s) => s.nights !== 7 && s.nights !== 28),
+  ];
+  let best: { nights: number; pct: number } | null = null;
+  for (const r of rules) if (r.pct > 0 && r.nights <= nights && (!best || r.nights > best.nights)) best = r;
+  return best;
+}
+
 export function airbnbLengthOfStayDiscount(
   nights: number,
-  p: { weeklyPct?: number | null; monthlyPct?: number | null },
+  p: { weeklyPct?: number | null; monthlyPct?: number | null; stayDiscounts?: readonly { nights: number; pct: number }[] | null },
 ): GuestDiscount | null {
-  if (nights >= 28 && p.monthlyPct) return { kind: 'length_of_stay', label: 'Скидка за месяц', pct: p.monthlyPct };
-  if (nights >= 7 && p.weeklyPct) return { kind: 'length_of_stay', label: 'Скидка за неделю', pct: p.weeklyPct };
-  return null;
+  const r = airbnbLengthOfStayRule(nights, p);
+  if (!r) return null;
+  const label = r.nights === 28 ? 'Скидка за месяц' : r.nights === 7 ? 'Скидка за неделю' : `Скидка от ${r.nights} ночей`;
+  return { kind: 'length_of_stay', label, pct: r.pct };
 }
 
 /** Whole days from `fromYmd` to `toYmd` (calendar dates, no time zone involved). */
@@ -320,7 +340,7 @@ export function airbnbStayInput(p: {
   profile: ChannelProfile | null;
   nightPrices: Readonly<Record<string, number>>;
   guests: number;
-  labels: { cleaning: string; cityTax: string; weekly: string; monthly: string };
+  labels: { cleaning: string; cityTax: string; weekly: string; monthly: string; stay?: (nights: number) => string };
   fromBase?: { base: Readonly<Record<string, number>>; markupPct: number } | null;
   /** Price for this many guests vs the standard two (`occupancyFactor`). */
   occupancy?: number;
@@ -337,8 +357,10 @@ export function airbnbStayInput(p: {
   minPrice?: number | null;
 }): StayQuoteInput {
   const factor = p.occupancy ?? 1;
-  const los = airbnbLengthOfStayDiscount(p.dates.length, p.profile ?? {});
-  const losLabelled = los ? { ...los, label: los.label === 'Скидка за месяц' ? p.labels.monthly : p.labels.weekly } : null;
+  const rule = airbnbLengthOfStayRule(p.dates.length, p.profile ?? {});
+  const losLabel = (n: number) =>
+    n === 28 ? p.labels.monthly : n === 7 ? p.labels.weekly : (p.labels.stay?.(n) ?? `Скидка от ${n} ночей`);
+  const losLabelled: GuestDiscount | null = rule ? { kind: 'length_of_stay', label: losLabel(rule.nights), pct: rule.pct } : null;
   // One promotion per night: length of stay first, else the lead-time one (by the check-in day).
   const lead = !losLabelled && p.today && p.dates.length > 0 ? airbnbLeadDeal(p.dates[0]!, p.today, p.deals, p.dealLabels) : null;
   const stayDiscount = losLabelled ?? lead;

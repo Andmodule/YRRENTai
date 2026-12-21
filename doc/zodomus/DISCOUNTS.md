@@ -175,3 +175,20 @@ INSERT INTO "migrations" ("timestamp", "name") VALUES (1779300000000, 'AirbnbDis
 3. Сверить блок с Airbnb. Совпало — убрать `..._PROPERTY_IDS` (все 5), затем `..._DRY_RUN=false`.
 
 Откат: `ZODOMUS_AIRBNB_READ_DISCOUNTS_ENABLED=false`; заполненные поля остаются, их можно править руками.
+
+## «Продолжительность поездки» (скидка от N ночей, 2026-12-22)
+
+Правила Airbnb `STAYED_AT_LEAST_X_DAYS` с порогом не 7 и не 28 ночей (2–365) теперь читаются как скидки «от N ночей»
+(до 10 штук) и заполняют `property_channel_profiles.stayDiscounts` у Airbnb. Руками не правятся: меняются только в Airbnb.
+В цене для гостя действует одна скидка за длину поездки - с наибольшим порогом, которого достигла бронь
+(3 ночи −10 %, 7 −15 %: на 5 ночей −10 %, на 7 −15 %). Что Airbnb берёт именно её, по Airbnb не проверено.
+
+**SQL - до выкладки кода** (TypeORM читает все известные ему столбцы; без них сломается «Цена для гостя»):
+
+```sql
+ALTER TABLE "property_channel_profiles" ADD COLUMN IF NOT EXISTS "stayDiscounts" jsonb;
+ALTER TABLE "property_airbnb_discount_reads" ADD COLUMN IF NOT EXISTS "stayDiscounts" jsonb NOT NULL DEFAULT '[]'::jsonb;
+INSERT INTO "migrations" ("timestamp", "name") VALUES (1779400000000, 'AirbnbStayDiscounts1779400000000');
+```
+
+Старому коду новые столбцы не мешают, поэтому SQL можно запускать сразу.

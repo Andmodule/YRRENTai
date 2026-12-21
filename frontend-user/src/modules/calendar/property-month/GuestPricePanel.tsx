@@ -111,6 +111,7 @@ export function GuestPricePanel({
       mobile: t('lineMobile'),
       weekly: t('lineWeekly'),
       monthly: t('lineMonthly'),
+      stay: (nights: number) => t('lineStay', { nights }),
     }),
     [t],
   );
@@ -637,6 +638,13 @@ function ProfileForm({
           </label>
         ))}
       </div>
+      {channel === 'airbnb' && (profile.stayDiscounts?.length ?? 0) > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {t('stayFromAirbnb', {
+            list: profile.stayDiscounts!.map((s) => t('stayItem', { nights: s.nights, pct: s.pct })).join(', '),
+          })}
+        </p>
+      ) : null}
       {channel === 'booking' ? (
         <div className="space-y-1.5">
           <p className="text-xs text-muted-foreground">{t('extraHint')}</p>
@@ -697,6 +705,7 @@ function AirbnbReadBlock({ propertyId }: { propertyId: string }) {
   const lines = [
     data.weeklyPct != null ? t('weekly', { pct: data.weeklyPct }) : null,
     data.monthlyPct != null ? t('monthly', { pct: data.monthlyPct }) : null,
+    ...(data.stayDiscounts ?? []).map((s) => t('stay', { pct: s.pct, nights: s.nights })),
     data.lastMinutePct != null ? t('lastMinute', { pct: data.lastMinutePct, days: data.lastMinuteDays ?? 0 }) : null,
     data.earlyBirdPct != null ? t('earlyBird', { pct: data.earlyBirdPct, months: data.earlyBirdMonths ?? 0 }) : null,
   ].filter((x): x is string => x != null);
