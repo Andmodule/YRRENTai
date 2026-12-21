@@ -725,7 +725,7 @@ function AirbnbReadBlock({ propertyId }: { propertyId: string }) {
             </div>
           ) : null}
           <p className="text-muted-foreground">
-            {t('readAt', { date: when(data.readAt) })} {data.appliedAt ? t('applied') : t('shownOnly')}
+            {t('readAt', { date: when(data.readAt) })} {data.appliedAt === data.readAt ? t('applied') : t('shownOnly')}
           </p>
         </>
       ) : (

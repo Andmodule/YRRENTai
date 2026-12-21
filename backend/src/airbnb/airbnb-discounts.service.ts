@@ -208,18 +208,21 @@ export class AirbnbDiscountsService implements OnModuleInit, OnModuleDestroy {
       return this.reads.save({ ...row, error: 'Airbnb не ответил, попробуем позже' });
     }
     const parsed = parseAirbnbDiscounts(body);
-    if (!parsed) {
-      // Field names only (no values): enough to see where the list went if the format differs.
+    const empty = parsed != null && (Object.keys(NO_AIRBNB_DISCOUNTS) as (keyof AirbnbDiscounts)[]).every((k) => parsed[k] == null);
+    if (!parsed || (empty && parsed.other.length === 0)) {
+      // Field names only (no values): enough to see where the discounts are if the format differs.
       const keys = (v: unknown) => (v && typeof v === 'object' ? Object.keys(v).slice(0, 30).join(',') : typeof v);
       const response = (body as { response?: unknown } | null | undefined)?.response;
-      this.logger.warn(`Airbnb discounts of ${propertyId}: no defaultPricingRules in {${keys(body)}} response {${keys(response)}}`);
+      this.logger.warn(`Airbnb discounts of ${propertyId}: no discounts (${parsed ? 'empty list' : 'no list'}) in {${keys(body)}} response {${keys(response)}}`);
+    }
+    if (!parsed) {
       return this.reads.save({ ...row, error: 'В ответе Airbnb нет списка скидок' });
     }
-    Object.assign(row, parsed, { readAt: row.triedAt, appliedAt: null });
+    Object.assign(row, parsed, { readAt: row.triedAt });
     // A rule RentAI does not know may be one of these discounts in another form: filling in could wipe a right value.
     // An empty list clears the fields only if RentAI filled them before: the first one may just mean that Airbnb
     // keeps the discounts elsewhere in the answer, and would wipe what was typed in by hand.
-    const empty = (Object.keys(NO_AIRBNB_DISCOUNTS) as (keyof AirbnbDiscounts)[]).every((k) => parsed[k] == null);
+    // `appliedAt` stays the last successful fill, so a failed or skipped clearing is done at a later read.
     const filledBefore = prev?.appliedAt != null;
     if (this.dryRun || parsed.other.length > 0 || (empty && !filledBefore)) {
       return this.reads.save(row);

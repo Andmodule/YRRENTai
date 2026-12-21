@@ -149,6 +149,7 @@ export interface AirbnbDiscountsRead extends AirbnbDeals {
   dryRun: boolean;
   triedAt: string | null;
   readAt: string | null;
+  /** Last fill of the fields; the values shown were filled in when it equals `readAt`. */
   appliedAt: string | null;
   weeklyPct: number | null;
   monthlyPct: number | null;

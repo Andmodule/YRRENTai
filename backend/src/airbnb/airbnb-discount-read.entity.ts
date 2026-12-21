@@ -44,7 +44,7 @@ export class PropertyAirbnbDiscountReadEntity {
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
   other!: string[];
 
-  /** When these values were put into «Настройки площадок»; null = only shown. */
+  /** Last time values were put into «Настройки площадок» (= `readAt` when it was these ones); null = never. */
   @Column({ type: 'timestamptz', nullable: true })
   appliedAt!: Date | null;
 

@@ -113,6 +113,33 @@ describe('AirbnbDiscountsService', () => {
     expect(s.profile.upsert).toHaveBeenCalledWith(expect.objectContaining({ weeklyPct: null, monthlyPct: null }), expect.anything());
   });
 
+  it.each([
+    ['a failed clear', async (s: ReturnType<typeof setup>) => {
+      s.client.get.mockResolvedValue(good([]));
+      s.profile.upsert.mockRejectedValueOnce(new Error('db'));
+    }],
+    ['an unknown rule', async (s: ReturnType<typeof setup>) => {
+      s.client.get.mockResolvedValue(good(['new']));
+    }],
+  ])('filled, then %s, then an empty list → cleared after all', async (_n, middle) => {
+    const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
+    const again = async () => {
+      const row = s.store.get(PARK);
+      if (row) s.store.set(PARK, { ...row, triedAt: new Date(0) });
+      return s.svc.readNow(USER, PARK);
+    };
+    const first = await again();
+    expect(first.appliedAt).toBe(first.readAt);
+    await middle(s);
+    const skipped = await again();
+    expect(skipped.appliedAt).toBe(first.appliedAt);
+    s.client.get.mockResolvedValue(good([]));
+    s.profile.upsert.mockClear();
+    const last = await again();
+    expect(s.profile.upsert).toHaveBeenCalledWith(expect.objectContaining({ weeklyPct: null }), expect.anything());
+    expect(last).toMatchObject({ error: null, appliedAt: last.readAt });
+  });
+
   it('filling in fails: recorded with an error, so the timer waits 3 hours', async () => {
     const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
     s.deals.upsert.mockRejectedValue(new Error('no table'));
