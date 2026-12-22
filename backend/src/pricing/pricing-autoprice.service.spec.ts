@@ -670,3 +670,18 @@ describe('autoprice settings DTO', () => {
     expect(autoPriceSettingsSchema.safeParse(body).success).toBe(false);
   });
 });
+
+describe('PricingAutoPriceService — «Снижение цены» really sending', () => {
+  it('the rule sends nothing and keeps its stored adjustments', async () => {
+    const s = setup({
+      env: { ...LIVE, ZODOMUS_PROMOTIONS_LOWERING_ENABLED: true, ZODOMUS_PROMOTIONS_LOWERING_DRY_RUN: false },
+      settings: ON,
+      stays: TWO_OF_SIX,
+      stored: { [TODAY]: -5 },
+    });
+    await s.svc.tick(new Date('2026-11-25T06:00:00Z'));
+    expect(s.dates.runPricesAuto).not.toHaveBeenCalled();
+    expect(s.runs).toHaveLength(0);
+    expect(s.stored.get(TODAY)).toBe(-5);
+  });
+});

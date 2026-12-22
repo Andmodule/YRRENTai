@@ -260,3 +260,23 @@ describe('ownAirbnbPrices — «Скидка» on Airbnb', () => {
   });
 });
 
+
+describe('ownAirbnbPrices — «Снижение цены»', () => {
+  const D2 = ['2027-02-01', '2027-02-02', '2027-02-03'];
+  const base = new Map([['2027-02-01', 400], ['2027-02-02', 400], ['2027-02-03', 400]]);
+  it('signed percent on the base before the markup, typed nights untouched, a raise too', () => {
+    const typed = new Map([['2027-02-02', 290]]);
+    const adjust = new Map([['2027-02-01', -20], ['2027-02-02', -20], ['2027-02-03', 10]]);
+    // 400 −20 % = 320 → −30 % = 224; typed 290; 400 +10 % = 440 → −30 % = 308
+    expect(ownAirbnbPrices(D2, base, typed, -30, null, undefined, adjust)).toEqual(new Map([['2027-02-01', 224], ['2027-02-02', 290], ['2027-02-03', 308]]));
+  });
+  it('with «Скидка» on top and the minimum last', () => {
+    const adjust = new Map([['2027-02-01', -20]]);
+    const disc = new Map([['2027-02-01', 10]]);
+    expect(ownAirbnbPrices(['2027-02-01'], base, new Map(), 0, null, disc, adjust).get('2027-02-01')).toBe(288);
+    expect(ownAirbnbPrices(['2027-02-01'], base, new Map(), 0, 300, disc, adjust).get('2027-02-01')).toBe(300);
+  });
+  it('no percents: as before', () => {
+    expect(ownAirbnbPrices(D2, base, new Map(), -30, null, undefined, new Map())).toEqual(ownAirbnbPrices(D2, base, new Map(), -30, null));
+  });
+});

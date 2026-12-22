@@ -1,0 +1,605 @@
+import { createHash } from 'crypto';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, In, LessThan, QueryFailedError, Repository } from 'typeorm';
+import type { JwtPayload } from '../common/decorators/current-user.decorator';
+import { BookingEntity } from '../booking/entities/booking.entity';
+import type { PropertyEntity } from '../property/entities/property.entity';
+import { PropertyService } from '../property/property.service';
+import { CalendarDatesService } from '../calendar-dates/calendar-dates.service';
+import { AIRBNB_OWN_PRICES_CHANGED, type AirbnbOwnPricesChanged } from '../airbnb/airbnb-own-price.service';
+import { PricingConfig } from './pricing-config';
+import { PricingService } from './pricing.service';
+import { PricingBasePriceService } from './pricing-base-price.service';
+import { zonedDayHour } from './autoprice.util';
+import {
+  DEFAULT_LOWERING_SETTINGS,
+  addDays,
+  daysBetween,
+  diffLowering,
+  loweringProblem,
+  normalizeLowering,
+  planLowering,
+  sortLadder,
+  wantedOf,
+  type AirbnbDealsInput,
+  type LocalNow,
+  type LoweringNight,
+  type LoweringNightInput,
+  type LoweringSettings,
+  type OccupancyInfo,
+} from './lowering.util';
+import { FREE_BOOKING_STATUSES, ymdInTz } from './pricing-occupancy.util';
+import { PropertyAirbnbDealsEntity } from './entities/property-airbnb-deals.entity';
+import {
+  PricingLoweringRunEntity,
+  PricingLoweringSettingsEntity,
+  PropertyLoweringPriceEntity,
+  type LoweringRunResult,
+} from './entities/pricing-lowering.entity';
+
+/** Bookings are stored as an instant near noon of the property day; widen the query like the calendar does. */
+const TZ_SLACK_MS = 14 * 60 * 60 * 1000;
+const JOURNAL_DAYS = 90;
+const JOURNAL_SHOWN = 40;
+
+export type LoweringBlock = 'DATES_OFF' | 'NOT_ON_BOOKING' | 'NOT_IN_PILOT' | null;
+type Pcts = { b: number; a: number };
+
+export type LoweringRow = {
+  propertyId: string;
+  name: string;
+  /** Why the lowering leaves the property alone; null = it works on it. */
+  block: LoweringBlock;
+  /** The local day and hour the plan is for. */
+  at: LocalNow;
+  timeZone: string;
+  minPrice: number | null;
+  markup: { booking: number; airbnb: number };
+  /** Airbnb's own deals counted in (null = none known). */
+  airbnbDeals: AirbnbDealsInput;
+  nights: LoweringNight[];
+  occupancy: OccupancyInfo[];
+  /** Nights the next run changes (new or other percents) and takes off. */
+  toSet: number;
+  toClear: string[];
+};
+
+export type LoweringRunView = {
+  id: string;
+  propertyId: string;
+  propertyName: string;
+  runAt: string;
+  dryRun: boolean;
+  nights: PricingLoweringRunEntity['nights'];
+  result: LoweringRunResult;
+};
+
+export type LoweringSettingsView = { enabled: boolean; settings: LoweringSettings; isDefault: boolean };
+
+export type LoweringOverview = {
+  /** «Только показывать»: nothing is stored or sent, the journal says what would be. */
+  dryRun: boolean;
+  /** «Автоцены» is on too: while the lowering really sends, it takes its place. */
+  replacesAutoPrice: boolean;
+  /** Airbnb gets RentAI's own price (else Airbnb follows the Booking price). */
+  airbnbOwnPrice: boolean;
+  defaults: LoweringSettings;
+  saved: LoweringSettingsView;
+  properties: LoweringRow[];
+  runs: LoweringRunView[];
+};
+
+export type LoweringSettingsInput = { enabled: boolean; settings: LoweringSettings };
+
+function planKeyOf(wanted: ReadonlyMap<string, Pcts>): string {
+  const flat = [...wanted].sort(([a], [b]) => (a < b ? -1 : 1)).map(([d, p]) => `${d}:${p.b}:${p.a}`).join(',');
+  return createHash('sha1').update(flat).digest('hex');
+}
+
+function settingsKey(v: { enabled: boolean; settings: LoweringSettings }): string {
+  return JSON.stringify([v.enabled, { ...v.settings, lead: { ...v.settings.lead, ladder: sortLadder(v.settings.lead.ladder) } }]);
+}
+
+/**
+ * «Цены → Снижение цены» (ZODOMUS_PROMOTIONS_LOWERING_ENABLED, off by default; needs «Базовая цена», «Открыть /
+ * закрыть даты» and the migration 1779500000000-pricing-lowering).
+ *
+ * Every hour, for every property of the pilot list, the plan of lowering.util.ts is made for the property's local day
+ * and hour: lead-time steps (days, then hours of the arrival day) or a smooth slide, occupancy against targets (down or
+ * up) or the month check, gaps between bookings — within the largest discount and the minimum price. Only nights whose
+ * percent changed go out: Booking through the same runs as «Отправить в Booking», Airbnb through its own price.
+ * Nights Booking did not take are not stored and go again the next hour. In «Только показывать» (the default) nothing
+ * is stored or sent; the journal gets a row when what it would do changes.
+ */
+@Injectable()
+export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(PricingLoweringService.name);
+  private timer: NodeJS.Timeout | null = null;
+  private lastRunHourKey: string | null = null;
+  private lastCleanupDay: string | null = null;
+  private running = false;
+  private readonly pending = new Set<string>();
+
+  constructor(
+    private readonly cfg: PricingConfig,
+    private readonly pricing: PricingService,
+    private readonly basePrice: PricingBasePriceService,
+    private readonly dates: CalendarDatesService,
+    private readonly propertyService: PropertyService,
+    private readonly dataSource: DataSource,
+    @InjectRepository(PricingLoweringSettingsEntity)
+    private readonly settingsRepo: Repository<PricingLoweringSettingsEntity>,
+    @InjectRepository(PropertyLoweringPriceEntity)
+    private readonly pricesRepo: Repository<PropertyLoweringPriceEntity>,
+    @InjectRepository(PricingLoweringRunEntity)
+    private readonly runRepo: Repository<PricingLoweringRunEntity>,
+    @InjectRepository(BookingEntity)
+    private readonly bookingRepo: Repository<BookingEntity>,
+    @InjectRepository(PropertyAirbnbDealsEntity)
+    private readonly dealsRepo: Repository<PropertyAirbnbDealsEntity>,
+    @Optional() private readonly events?: EventEmitter2,
+  ) {}
+
+  onModuleInit(): void {
+    if (!this.cfg.flags.lowering) return;
+    this.logger.log(`Price lowering ENABLED — hourly, dryRun=${this.dryRun}`);
+    this.timer = setInterval(() => void this.tick(), 60_000);
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  get dryRun(): boolean {
+    return !this.cfg.loweringLive;
+  }
+
+  private assertOn(): void {
+    this.pricing.assertEnabled();
+    if (!this.cfg.flags.lowering) {
+      throw new ServiceUnavailableException('Снижение цены выключено (ZODOMUS_PROMOTIONS_LOWERING_ENABLED=false)');
+    }
+  }
+
+  private async tables<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as { driverError?: { code?: string } }).driverError?.code === '42P01') {
+        throw new ServiceUnavailableException('Таблицы снижения цены не созданы: запустите SQL миграции 1779500000000-pricing-lowering');
+      }
+      throw e;
+    }
+  }
+
+  /** The property's own zone; an empty or unknown one falls back to the zone of «Автоцены» (Warsaw). */
+  private zoneOf(property: PropertyEntity): string {
+    const tz = property.timezone?.trim();
+    if (tz) {
+      try {
+        new Intl.DateTimeFormat('en-CA', { timeZone: tz });
+        return tz;
+      } catch {
+        /* falls back */
+      }
+    }
+    return this.cfg.flags.autoPriceTimeZone;
+  }
+
+  // ─── settings ──────────────────────────────────────────────────────────────
+
+  async settingsOf(ownerId: string): Promise<LoweringSettingsView> {
+    const row = await this.tables(() => this.settingsRepo.findOne({ where: { ownerId } }));
+    if (!row) return { enabled: false, settings: DEFAULT_LOWERING_SETTINGS, isDefault: true };
+    return { enabled: row.enabled, settings: normalizeLowering(row.settings), isDefault: false };
+  }
+
+  async saveSettings(user: JwtPayload, input: LoweringSettingsInput): Promise<LoweringOverview> {
+    this.assertOn();
+    const problem = loweringProblem(input.settings);
+    if (problem) throw new BadRequestException(problem);
+    const { ownerId } = await this.pricing.actor(user);
+    const before = await this.settingsOf(ownerId);
+    const settings = { ...input.settings, lead: { ...input.settings.lead, ladder: sortLadder(input.settings.lead.ladder) } };
+    await this.tables(() => this.settingsRepo.upsert({ ownerId, enabled: input.enabled, settings }, ['ownerId']));
+    // Live: a change (switching off above all — prices back to the standard) acts at once, in the background.
+    if (!this.dryRun && settingsKey(before) !== settingsKey({ enabled: input.enabled, settings })) this.runNow(ownerId);
+    return this.overview(user);
+  }
+
+  // ─── what the lowering does ───────────────────────────────────────────────
+
+  private blockOf(property: PropertyEntity): LoweringBlock {
+    const block = this.basePrice.bookingSendBlock(property);
+    return block === 'DRY_RUN' ? null : block;
+  }
+
+  private async bookedSet(property: PropertyEntity, tz: string, from: string, to: string): Promise<Set<string>> {
+    const rows = await this.bookingRepo
+      .createQueryBuilder('b')
+      .select(['b.id', 'b.checkIn', 'b.checkOut'])
+      .where('b.propertyId = :id', { id: property.id })
+      .andWhere('b.checkIn < :end', { end: new Date(Date.parse(`${addDays(to, 1)}T00:00:00.000Z`) + TZ_SLACK_MS) })
+      .andWhere('b.checkOut > :start', { start: new Date(Date.parse(`${from}T00:00:00.000Z`) - TZ_SLACK_MS) })
+      .andWhere('b.status NOT IN (:...free)', { free: [...FREE_BOOKING_STATUSES] })
+      .getMany();
+    const taken = new Set<string>();
+    for (const b of rows) {
+      const ci = ymdInTz(b.checkIn, tz);
+      const co = ymdInTz(b.checkOut, tz);
+      for (let d = ci < from ? from : ci, i = 0; d < co && d <= to && i < 400; d = addDays(d, 1), i++) taken.add(d);
+    }
+    return taken;
+  }
+
+  /** Airbnb's own deals as typed or read; none when unknown or the table is missing. */
+  private async dealsOf(propertyId: string): Promise<AirbnbDealsInput> {
+    try {
+      const r = await this.dealsRepo.findOne({ where: { propertyId } });
+      return r ? { lastMinutePct: r.lastMinutePct, lastMinuteDays: r.lastMinuteDays, earlyBirdPct: r.earlyBirdPct, earlyBirdMonths: r.earlyBirdMonths } : null;
+    } catch (e) {
+      this.logger.warn(`Airbnb deals of ${propertyId} unreadable: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  }
+
+  /**
+   * The plan for the property at `at` (its local day and hour; default now) and what the next run would change
+   * against the stored percents. Reads RentAI only.
+   */
+  async compute(
+    property: PropertyEntity,
+    saved: LoweringSettingsView,
+    at?: LocalNow,
+    now: Date = new Date(),
+  ): Promise<{ row: LoweringRow; set: Map<string, Pcts>; clear: string[]; current: Map<string, Pcts>; wanted: Map<string, Pcts> }> {
+    const block = this.blockOf(property);
+    const tz = this.zoneOf(property);
+    const local = at ?? zonedDayHour(now, tz);
+    const today = zonedDayHour(now, tz).day;
+    const s = saved.settings;
+    const stored = await this.pricesRepo.find({ where: { propertyId: property.id } });
+    const current = new Map(stored.filter((r) => r.date >= today).map((r) => [r.date, { b: r.pctBooking, a: r.pctAirbnb }]));
+    const horizonEnd = addDays(local.day, s.limits.horizonDays);
+    // Nights read: the day before (gaps), the horizon, a gap's tail, the rest of the last month (month check).
+    const monthEnd = addDays(`${addDays(`${horizonEnd.slice(0, 7)}-01`, 32).slice(0, 7)}-01`, -1);
+    const gapTail = addDays(horizonEnd, s.gap.maxNights + 1);
+    const from = addDays(local.day, -1);
+    const to = monthEnd > gapTail ? monthEnd : gapTail;
+    const [booked, source, markupB, markupA, min, deals] = await Promise.all([
+      this.bookedSet(property, tz, from, to),
+      this.basePrice.nightsSource(property.id, from, to),
+      this.basePrice.bookingMarkup(property.id),
+      this.basePrice.airbnbMarkup(property.id),
+      this.dates.minPriceOf(property.id),
+      s.limits.countAirbnbDeals ? this.dealsOf(property.id) : Promise.resolve(null),
+    ]);
+    const nights = new Map<string, LoweringNightInput>();
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      nights.set(d, {
+        date: d,
+        booked: booked.has(d),
+        base: source.base.get(d) ?? null,
+        typedBooking: source.typed.has(d),
+        typedAirbnb: source.typedAirbnb.has(d),
+      });
+    }
+    const plan = planLowering({ now: local, settings: s, nights, markupBooking: markupB, markupAirbnb: markupA, minPrice: min, airbnbDeals: deals });
+    // Off, or out of the pilot: whatever it put on goes back to the standard price.
+    const wanted = saved.enabled && !block ? wantedOf(plan.nights) : new Map<string, Pcts>();
+    const { set, clear } = diffLowering(current, wanted, today);
+    return {
+      row: {
+        propertyId: property.id,
+        name: property.name,
+        block,
+        at: local,
+        timeZone: tz,
+        minPrice: min,
+        markup: { booking: markupB, airbnb: markupA },
+        airbnbDeals: deals,
+        nights: plan.nights,
+        occupancy: plan.occupancy,
+        toSet: set.size,
+        toClear: clear,
+      },
+      set,
+      clear,
+      current,
+      wanted,
+    };
+  }
+
+  // ─── page ──────────────────────────────────────────────────────────────────
+
+  /**
+   * `at` («как будет в этот день и час») only changes the plan shown; `draft` — settings not saved yet, shown as if
+   * switched on («предпросмотр»). Nothing is run or stored.
+   */
+  async overview(user: JwtPayload, at?: LocalNow, draft?: LoweringSettings): Promise<LoweringOverview> {
+    this.assertOn();
+    if (draft) {
+      const problem = loweringProblem(draft);
+      if (problem) throw new BadRequestException(problem);
+    }
+    const { ownerId } = await this.pricing.actor(user);
+    const saved = await this.settingsOf(ownerId);
+    const used: LoweringSettingsView = draft ? { enabled: true, settings: draft, isDefault: false } : saved;
+    const properties = await this.propertyService.findAllByOwner(ownerId);
+    const rows = await this.tables(() =>
+      Promise.all(
+        properties.map(async (p): Promise<LoweringRow> => {
+          if (this.blockOf(p)) {
+            return {
+              propertyId: p.id,
+              name: p.name,
+              block: this.blockOf(p),
+              at: at ?? zonedDayHour(new Date(), this.zoneOf(p)),
+              timeZone: this.zoneOf(p),
+              minPrice: null,
+              markup: { booking: 0, airbnb: 0 },
+              airbnbDeals: null,
+              nights: [],
+              occupancy: [],
+              toSet: 0,
+              toClear: [],
+            };
+          }
+          if (at) {
+            const today = zonedDayHour(new Date(), this.zoneOf(p)).day;
+            const ahead = daysBetween(today, at.day);
+            if (ahead < 0 || ahead > 60) throw new BadRequestException('День предпросмотра: сегодня или до 60 дней вперёд');
+          }
+          return (await this.compute(p, used, at)).row;
+        }),
+      ),
+    );
+    const names = new Map(properties.map((p) => [p.id, p.name]));
+    const runs = properties.length
+      ? await this.tables(() =>
+          this.runRepo.find({ where: { propertyId: In(properties.map((p) => p.id)) }, order: { runAt: 'DESC' }, take: JOURNAL_SHOWN }),
+        )
+      : [];
+    return {
+      dryRun: this.dryRun,
+      replacesAutoPrice: this.cfg.flags.autoPrice,
+      airbnbOwnPrice: ['true', '1', 'yes'].includes(String(process.env.ZODOMUS_AIRBNB_PRICE_FROM_BASE ?? '').trim().toLowerCase()),
+      defaults: DEFAULT_LOWERING_SETTINGS,
+      saved,
+      properties: rows.sort((a, b) => Number(a.block != null) - Number(b.block != null)),
+      runs: runs.map((r) => ({
+        id: r.id,
+        propertyId: r.propertyId,
+        propertyName: names.get(r.propertyId) ?? '',
+        runAt: r.runAt.toISOString(),
+        dryRun: r.dryRun,
+        nights: r.nights,
+        result: r.result,
+      })),
+    };
+  }
+
+  // ─── hourly run ────────────────────────────────────────────────────────────
+
+  /** Once per hour (a restart runs it at once). The ladder's hour steps are reached within that hour. */
+  async tick(now: Date = new Date()): Promise<void> {
+    if (!this.cfg.flags.lowering || this.running) return;
+    const key = now.toISOString().slice(0, 13);
+    if (this.lastRunHourKey === key) return;
+    this.lastRunHourKey = key;
+    try {
+      await this.runAll(now);
+    } catch (e) {
+      this.logger.error(`price lowering run failed: ${e instanceof Error ? e.stack : String(e)}`);
+    }
+  }
+
+  runNow(ownerId: string): void {
+    this.pending.add(ownerId);
+    if (this.running) return;
+    void this.drain();
+  }
+
+  private async drain(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      while (this.pending.size) {
+        const ownerId = this.pending.values().next().value as string;
+        this.pending.delete(ownerId);
+        await this.runOwner(ownerId, new Date());
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+
+  async runAll(now: Date = new Date()): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      let owners: PricingLoweringSettingsEntity[];
+      try {
+        owners = await this.settingsRepo.find();
+      } catch (e) {
+        this.logger.error(`price lowering: settings unreadable (migration 1779500000000 not run?): ${String(e)}`);
+        return;
+      }
+      for (const row of owners) await this.runOwner(row.ownerId, now);
+      const day = now.toISOString().slice(0, 10);
+      if (this.lastCleanupDay !== day) {
+        this.lastCleanupDay = day;
+        await this.runRepo.delete({ runAt: LessThan(new Date(now.getTime() - JOURNAL_DAYS * 86_400_000)) });
+        // Nights long past keep nothing to say.
+        await this.pricesRepo.delete({ date: LessThan(addDays(day, -2)) });
+      }
+    } finally {
+      this.running = false;
+    }
+    if (this.pending.size) await this.drain();
+  }
+
+  private async runOwner(ownerId: string, now: Date): Promise<void> {
+    try {
+      const saved = await this.settingsOf(ownerId);
+      for (const p of await this.propertyService.findAllByOwner(ownerId)) {
+        try {
+          await this.runOne(p, saved, now);
+        } catch (e) {
+          this.logger.error(`price lowering property=${p.id} failed: ${e instanceof Error ? e.stack : String(e)}`);
+        }
+      }
+    } catch (e) {
+      this.logger.error(`price lowering owner=${ownerId} failed: ${e instanceof Error ? e.stack : String(e)}`);
+    }
+  }
+
+  /** One property: plan, send what changed (Booking, then Airbnb), store what was taken, write the journal. */
+  async runOne(property: PropertyEntity, saved: LoweringSettingsView, now: Date = new Date()): Promise<void> {
+    const block = this.blockOf(property);
+    // Out of the pilot with nothing stored: no reads at all.
+    if (block) {
+      const left = await this.pricesRepo.count({ where: { propertyId: property.id } });
+      if (left === 0) return;
+    }
+    const { row, set, clear, current, wanted } = await this.compute(property, saved, undefined, now);
+    const dryRun = this.dryRun;
+    const planKey = planKeyOf(wanted);
+    const result: LoweringRunResult = { changed: set.size, cleared: clear.length, sent: null, failed: 0, mismatched: 0 };
+
+    if (dryRun) {
+      // Nothing is stored: a row only when what it would do differs from the last row.
+      const last = await this.runRepo.findOne({ where: { propertyId: property.id }, order: { runAt: 'DESC' } });
+      if (last ? last.planKey === planKey && last.dryRun : wanted.size === 0) return;
+      await this.journal(property.id, true, planKey, row.nights.filter((n) => wanted.has(n.date)), [], result);
+      return;
+    }
+    if (set.size === 0 && clear.length === 0) return;
+
+    if (block) {
+      // Left the pilot: its percents are only taken off in RentAI — the channels are not written for it any more.
+      try {
+        await this.pricesRepo.delete({ propertyId: property.id, date: In(clear) });
+        result.error = block;
+      } catch (e) {
+        result.error = e instanceof Error ? e.message : String(e);
+      }
+      await this.journal(property.id, false, planKey, [], clear, result);
+      return;
+    }
+
+    const next = new Map(current);
+    for (const d of clear) next.delete(d);
+    for (const [d, p] of set) next.set(d, p);
+    const touched = [...new Set([...set.keys(), ...clear])].sort();
+    const bookingDates = touched.filter((d) => (current.get(d)?.b ?? 0) !== (next.get(d)?.b ?? 0));
+    const failed = new Set<string>();
+    let reached = true;
+    try {
+      if (bookingDates.length) {
+        const auto = new Map([...next].filter(([, p]) => p.b !== 0).map(([d, p]) => [d, p.b]));
+        const all = await this.basePrice.bookingTargets(property.id, bookingDates[0]!, bookingDates[bookingDates.length - 1]!, auto);
+        const want = new Set(bookingDates);
+        const res = await this.dates.runPricesAuto(property.id, new Map([...all].filter(([d]) => want.has(d))));
+        if (!res) {
+          result.error = 'BUSY';
+          reached = false;
+        } else {
+          result.sent = res.ranges.length;
+          if (res.job) {
+            for (const f of res.job.failed) for (const d of bookingDates) if (d >= f.dateFrom && d < f.dateToExclusive) failed.add(d);
+            result.mismatched = res.job.verify?.mismatched.length ?? 0;
+            if (res.job.state === 'failed' || res.job.state === 'stopped') {
+              result.error = `JOB_${res.job.state.toUpperCase()}`;
+              for (const d of bookingDates) failed.add(d);
+            }
+          }
+        }
+      } else {
+        result.sent = 0;
+      }
+    } catch (e) {
+      result.error = e instanceof Error ? e.message : String(e);
+      reached = false;
+      this.logger.warn(`price lowering property=${property.id} failed: ${result.error}`);
+    }
+    result.failed = failed.size;
+
+    if (reached) {
+      // Nights Booking did not take stay as they were: the next hour sends them again.
+      const setOk = new Map([...set].filter(([d]) => !failed.has(d)));
+      const clearOk = clear.filter((d) => !failed.has(d));
+      try {
+        await this.store(property.id, setOk, clearOk);
+        const airbnbDates = [...setOk.keys(), ...clearOk].filter((d) => (current.get(d)?.a ?? 0) !== (next.get(d)?.a ?? 0)).sort();
+        if (airbnbDates.length) this.airbnbChanged(property.id, airbnbDates[0]!, airbnbDates[airbnbDates.length - 1]!);
+      } catch (e) {
+        result.error = e instanceof Error ? e.message : String(e);
+        this.logger.warn(`price lowering property=${property.id}: not stored — ${result.error}`);
+      }
+    }
+    await this.journal(
+      property.id,
+      false,
+      planKey,
+      row.nights.filter((n) => set.has(n.date)),
+      clear,
+      result,
+    );
+  }
+
+  private airbnbChanged(propertyId: string, from: string, to: string): void {
+    const e: AirbnbOwnPricesChanged = { propertyId, from, to };
+    try {
+      this.events?.emit(AIRBNB_OWN_PRICES_CHANGED, e);
+    } catch (err) {
+      this.logger.warn(`Airbnb price event for ${propertyId} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async journal(
+    propertyId: string,
+    dryRun: boolean,
+    planKey: string,
+    nights: LoweringNight[],
+    cleared: readonly string[],
+    result: LoweringRunResult,
+  ): Promise<void> {
+    try {
+      await this.runRepo.insert({
+        propertyId,
+        dryRun,
+        planKey,
+        nights: [...nights, ...cleared.map((date) => ({ date, cleared: true as const }))],
+        result,
+      });
+    } catch (e) {
+      this.logger.warn(`price lowering journal of ${propertyId} failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  private async store(propertyId: string, set: ReadonlyMap<string, Pcts>, cleared: readonly string[]): Promise<void> {
+    if (!set.size && !cleared.length) return;
+    await this.dataSource.transaction(async (m) => {
+      const repo = m.getRepository(PropertyLoweringPriceEntity);
+      if (cleared.length) await repo.delete({ propertyId, date: In([...cleared]) });
+      if (set.size) {
+        await repo.upsert(
+          [...set].map(([date, p]) => ({ propertyId, date, pctBooking: p.b, pctAirbnb: p.a })),
+          ['propertyId', 'date'],
+        );
+      }
+    });
+  }
+}

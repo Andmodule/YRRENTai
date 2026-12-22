@@ -223,6 +223,26 @@ const zodomusEnvFields = z.object({
     .default('false')
     .transform((v) => v === 'true' || v === '1' || v === 'yes'),
   /**
+   * «Цены → Снижение цены»: every hour the standard price of free nights goes down as the arrival comes closer
+   * (steps by days and by hours of the arrival day, or a smooth slide), with how full the property is (down or up)
+   * and on short gaps between bookings — within the largest discount and the minimum price. Sent to Booking like
+   * «Отправить в Booking» and to Airbnb's own price (ZODOMUS_AIRBNB_PRICE_FROM_BASE). While it really sends, it takes
+   * the place of «Автоцены». Off by default; needs ZODOMUS_PROMOTIONS_BASE_PRICE_ENABLED=true and the migration
+   * 1779500000000-pricing-lowering. Only properties of the pilot list. While off the API answers 503 and the tab is hidden.
+   */
+  ZODOMUS_PROMOTIONS_LOWERING_ENABLED: z
+    .enum(['true', 'false', '1', '0', 'yes', 'no'])
+    .default('false')
+    .transform((v) => v === 'true' || v === '1' || v === 'yes'),
+  /**
+   * «Только показывать» for «Снижение цены» (default true): the page shows the plan, the journal says what would be
+   * done; nothing is stored or sent. Sending also needs ZODOMUS_PROMOTIONS_DRY_RUN=false.
+   */
+  ZODOMUS_PROMOTIONS_LOWERING_DRY_RUN: z
+    .enum(['true', 'false', '1', '0', 'yes', 'no'])
+    .default('true')
+    .transform((v) => v === 'true' || v === '1' || v === 'yes'),
+  /**
    * «Только показывать» for «Автоцены» (default true): runs write the journal of what they would do, nothing
    * reaches Booking and no adjustment is stored. Sending also needs ZODOMUS_PROMOTIONS_DRY_RUN=false.
    */

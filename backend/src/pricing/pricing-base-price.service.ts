@@ -21,6 +21,7 @@ import { PromotionSyncService } from './promotion-sync.service';
 import { channelTargets } from './base-price.util';
 import { autoChannelPrice } from './autoprice.util';
 import { PropertyAutoPriceEntity } from './entities/pricing-auto-price.entity';
+import { PropertyLoweringPriceEntity } from './entities/pricing-lowering.entity';
 import { addDaysYmd, nightsCount, toMinor, todayInTz } from './pricing-math.util';
 // The strict check: «2026-02-30» is refused, not left to the database.
 import { isYmd, weekdayOf } from '../calendar-dates/calendar-dates.util';
@@ -158,6 +159,9 @@ export class PricingBasePriceService {
     @Optional()
     @InjectRepository(PropertyPriceDiscountEntity)
     private readonly discountRepo?: Repository<PropertyPriceDiscountEntity>,
+    @Optional()
+    @InjectRepository(PropertyLoweringPriceEntity)
+    private readonly loweringRepo?: Repository<PropertyLoweringPriceEntity>,
   ) {}
 
   /**
@@ -199,6 +203,8 @@ export class PricingBasePriceService {
    * table (flag on before the migration) must not break «Отправить в Booking» — logged and treated as none.
    */
   async autoAdjustments(propertyId: string, from: string, to: string): Promise<Map<string, number>> {
+    // «Снижение цены» really sends: its Booking percents take the place of «Автоцены» (the two never add up).
+    if (this.cfg.loweringLive) return this.loweringAdjustments(propertyId, from, to);
     // «Только показывать» or Booking writes paused: stored adjustments rest, the base price applies.
     if (!this.cfg.flags.autoPrice || this.cfg.flags.autoPriceDryRun || this.cfg.flags.dryRun) return new Map();
     try {
@@ -206,6 +212,18 @@ export class PricingBasePriceService {
       return new Map(rows.map((r) => [r.date, r.pct]));
     } catch (e) {
       this.logger.warn(`auto prices unreadable (migration 1778800000000 not run?): ${e instanceof Error ? e.message : String(e)}`);
+      return new Map();
+    }
+  }
+
+  /** «Снижение цены»: Booking percents of [from, to]; a missing table is logged and treated as none. */
+  private async loweringAdjustments(propertyId: string, from: string, to: string): Promise<Map<string, number>> {
+    if (!this.loweringRepo) return new Map();
+    try {
+      const rows = await this.loweringRepo.find({ where: { propertyId, date: Between(from, to) } });
+      return new Map(rows.filter((r) => r.pctBooking !== 0).map((r) => [r.date, r.pctBooking]));
+    } catch (e) {
+      this.logger.warn(`lowering prices unreadable (migration 1779500000000 not run?): ${e instanceof Error ? e.message : String(e)}`);
       return new Map();
     }
   }
@@ -430,13 +448,27 @@ export class PricingBasePriceService {
     return rule?.markupPct ?? 0;
   }
 
-  /** Base prices and the nights with a Booking price typed by hand, for [from, to]. */
-  async nightsSource(propertyId: string, from: string, to: string): Promise<{ base: Map<string, number>; typed: Set<string> }> {
+  /** Base prices and the nights with a Booking (and an Airbnb) price typed by hand, for [from, to]. */
+  async nightsSource(
+    propertyId: string,
+    from: string,
+    to: string,
+  ): Promise<{ base: Map<string, number>; typed: Set<string>; typedAirbnb: Set<string> }> {
     const [base, typed] = await Promise.all([
       this.baseRepo.find({ where: { propertyId, date: Between(from, to) } }),
-      this.nightPriceRepo.find({ where: { propertyId, channel: 'booking', date: Between(from, to) } }),
+      this.nightPriceRepo.find({ where: { propertyId, channel: In(['booking', 'airbnb']), date: Between(from, to) } }),
     ]);
-    return { base: new Map(base.map((b) => [b.date, b.priceMinor / 100])), typed: new Set(typed.map((t) => t.date)) };
+    return {
+      base: new Map(base.map((b) => [b.date, b.priceMinor / 100])),
+      typed: new Set(typed.filter((t) => t.channel === 'booking').map((t) => t.date)),
+      typedAirbnb: new Set(typed.filter((t) => t.channel === 'airbnb').map((t) => t.date)),
+    };
+  }
+
+  /** Markup of the Airbnb channel (0 when not set). */
+  async airbnbMarkup(propertyId: string): Promise<number> {
+    const rule = await this.channelRepo.findOne({ where: { propertyId, channel: 'airbnb' } });
+    return rule?.markupPct ?? 0;
   }
 
   /** What «Отправить в Booking» would change for [from, to]. Reads Booking, writes nothing. */

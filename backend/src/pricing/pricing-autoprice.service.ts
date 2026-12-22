@@ -452,6 +452,8 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
    * A switched-off rule or a property that left the pilot still runs once to take its adjustments off.
    */
   async runOne(property: PropertyEntity, settings: Settings): Promise<void> {
+    // «Снижение цены» really sends and its percents stand in for these: nothing to send, the stored ones rest.
+    if (this.cfg.loweringLive) return;
     const { row, set, current } = await this.compute(property, settings);
     const touches = set.size > 0 || row.cleared.length > 0;
     // Nothing to do and nothing to say: no journal row for properties the rule does not concern.

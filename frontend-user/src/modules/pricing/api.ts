@@ -26,6 +26,8 @@ export interface PricingStatus {
   autoPrice?: boolean;
   /** «Снизить цену» switched on (ZODOMUS_PROMOTIONS_DISCOUNTS_ENABLED). */
   discounts?: boolean;
+  /** «Снижение цены» tab (ZODOMUS_PROMOTIONS_LOWERING_ENABLED). */
+  lowering?: boolean;
 }
 
 /** How a channel's price is made from the base price. */
@@ -495,6 +497,94 @@ export interface RuleView {
 type Envelope<T> = { data: { data: T } };
 const unwrap = <T>(p: Promise<Envelope<T>>): Promise<T> => p.then((r) => r.data.data);
 
+
+// ─── «Снижение цены» (mirrors backend/src/pricing/lowering.util.ts) ─────────
+
+export type LadderStep = { kind: 'days'; days: number; pct: number } | { kind: 'hour'; hour: number; pct: number };
+export type LoweringSettings = {
+  lead: { mode: 'off' | 'ladder' | 'smooth'; ladder: LadderStep[]; smooth: { startDays: number; maxPct: number } };
+  occupancy: {
+    mode: 'off' | 'pacing' | 'month';
+    pacing: {
+      windows: Array<{ fromDay: number; toDay: number; targetPct: number }>;
+      stepPoints: number;
+      stepPct: number;
+      maxDownPct: number;
+      maxUpPct: number;
+    };
+    month: { daysBefore: number; tiers: Array<{ unsoldPct: number; pct: number }> };
+  };
+  gap: { enabled: boolean; maxNights: number; pct: number };
+  limits: { maxDiscountPct: number; maxRaisePct: number; checkInHour: number; countAirbnbDeals: boolean; horizonDays: number };
+};
+export type LoweringReason =
+  | { kind: 'ladder'; pct: number; steps: LadderStep[] }
+  | { kind: 'smooth'; pct: number }
+  | { kind: 'gap'; pct: number }
+  | { kind: 'pacing'; pct: number; fromDay: number; toDay: number; soldPct: number; targetPct: number }
+  | { kind: 'month'; pct: number; month: string; unsoldPct: number }
+  | { kind: 'cap'; pct: number }
+  | { kind: 'airbnb_deal'; pct: number };
+export type LoweringNightStatus = 'changed' | 'minimum' | 'booked' | 'typed' | 'no_base' | 'none' | 'past';
+export interface LoweringNight {
+  date: string;
+  daysTo: number;
+  status: LoweringNightStatus;
+  pctBooking: number;
+  pctAirbnb: number;
+  reasons: LoweringReason[];
+  base: number | null;
+  bookingBefore: number | null;
+  bookingAfter: number | null;
+  airbnbBefore: number | null;
+  airbnbAfter: number | null;
+}
+export type LoweringOccupancy =
+  | { kind: 'pacing'; fromDay: number; toDay: number; from: string; to: string; total: number; booked: number; soldPct: number; targetPct: number; pct: number }
+  | { kind: 'month'; month: string; from: string; to: string; total: number; booked: number; unsoldPct: number; pct: number; active: boolean };
+export type LoweringBlock = 'DATES_OFF' | 'NOT_ON_BOOKING' | 'NOT_IN_PILOT' | null;
+export interface LoweringRow {
+  propertyId: string;
+  name: string;
+  block: LoweringBlock;
+  at: { day: string; hour: number };
+  timeZone: string;
+  minPrice: number | null;
+  markup: { booking: number; airbnb: number };
+  airbnbDeals: { lastMinutePct: number | null; lastMinuteDays: number | null; earlyBirdPct: number | null; earlyBirdMonths: number | null } | null;
+  nights: LoweringNight[];
+  occupancy: LoweringOccupancy[];
+  toSet: number;
+  toClear: string[];
+}
+export interface LoweringRunResult {
+  changed: number;
+  cleared: number;
+  sent: number | null;
+  failed: number;
+  mismatched: number;
+  error?: string;
+}
+export interface LoweringRun {
+  id: string;
+  propertyId: string;
+  propertyName: string;
+  runAt: string;
+  dryRun: boolean;
+  nights: Array<LoweringNight | { date: string; cleared: true }>;
+  result: LoweringRunResult;
+}
+export interface LoweringOverview {
+  dryRun: boolean;
+  replacesAutoPrice: boolean;
+  airbnbOwnPrice: boolean;
+  defaults: LoweringSettings;
+  saved: { enabled: boolean; settings: LoweringSettings; isDefault: boolean };
+  properties: LoweringRow[];
+  runs: LoweringRun[];
+}
+export type LoweringAt = { day: string; hour: number };
+
 export const pricingApi = {
   status: () => unwrap<PricingStatus>(apiClient.get('/pricing/status')),
   properties: () => unwrap<PricingPropertyRow[]>(apiClient.get('/pricing/properties')),
@@ -544,6 +634,13 @@ export const pricingApi = {
     get: () => unwrap<AutoPriceOverview>(apiClient.get('/pricing/auto-price')),
     saveSettings: (input: AutoPriceSettingsInput) =>
       unwrap<AutoPriceOverview>(apiClient.put('/pricing/auto-price/settings', input)),
+  },
+  lowering: {
+    get: (at?: LoweringAt) => unwrap<LoweringOverview>(apiClient.get('/pricing/lowering', { params: at ?? {} })),
+    preview: (settings: LoweringSettings, at?: LoweringAt) =>
+      unwrap<LoweringOverview>(apiClient.post('/pricing/lowering/preview', at ? { settings, at } : { settings })),
+    save: (input: { enabled: boolean; settings: LoweringSettings }) =>
+      unwrap<LoweringOverview>(apiClient.put('/pricing/lowering/settings', input)),
   },
   basePrice: {
     get: (propertyId: string, from: string, to: string) =>

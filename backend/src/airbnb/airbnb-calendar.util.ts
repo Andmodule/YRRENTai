@@ -78,6 +78,8 @@ export function ownAirbnbPrices(
   min: number | null,
   /** «Скидка» on Airbnb: night → percent, applied last (before the minimum). */
   discounts?: ReadonlyMap<string, number>,
+  /** «Снижение цены» on Airbnb: night → signed percent on the base (before the markup); typed prices keep theirs. */
+  adjust?: ReadonlyMap<string, number>,
 ): Map<string, number> {
   const pct = Number.isFinite(markupPct) ? (markupPct as number) : 0;
   const out = new Map<string, number>();
@@ -86,7 +88,11 @@ export function ownAirbnbPrices(
     const b = base.get(d);
     let p: number | null = null;
     if (t != null && t > 0) p = Math.round(t);
-    else if (b != null && b > 0) p = Math.round((b * (100 + pct)) / 100);
+    else if (b != null && b > 0) {
+      const a = adjust?.get(d);
+      const adjusted = a ? Math.round((b * (100 + a)) / 100) : b;
+      p = pct === 0 ? Math.round(adjusted) : Math.round((adjusted * (100 + pct)) / 100);
+    }
     if (p == null || !(p > 0)) continue;
     const off = discounts?.get(d);
     // A price already under the minimum before the discount keeps the old rule (lifted to the minimum).

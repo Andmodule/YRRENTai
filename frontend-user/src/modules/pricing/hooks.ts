@@ -5,6 +5,8 @@ import { useAuth } from '@/hooks/use-auth';
 import {
   pricingApi,
   type AutoPriceSettingsInput,
+  type LoweringAt,
+  type LoweringSettings,
   type AirbnbDeals,
   type BasePriceRangeInput,
   type PriceDiscountInput,
@@ -30,6 +32,7 @@ export const pricingKeys = {
   rules: ['pricing', 'rules'] as const,
   occupancy: ['pricing', 'occupancy'] as const,
   autoPrice: ['pricing', 'auto-price'] as const,
+  lowering: ['pricing', 'lowering'] as const,
   basePrice: (propertyId: string, from?: string, to?: string) =>
     (from && to ? ['pricing', 'base-price', propertyId, from, to] : ['pricing', 'base-price', propertyId]) as readonly string[],
   guestPrice: (propertyId: string, from?: string, to?: string) =>
@@ -63,6 +66,8 @@ export function usePricingAccess() {
     basePrice: canManage && status.data?.enabled === true && status.data?.basePrice === true,
     /** «Автоцены» tab (needs «Базовая цена» on the server as well). */
     autoPrice: canManage && status.data?.enabled === true && status.data?.autoPrice === true,
+    /** «Снижение цены» tab (by lead time / occupancy / gaps, hourly). */
+    lowering: canManage && status.data?.enabled === true && status.data?.lowering === true,
     /** «Снизить цену» (a cut kept on top of the base price): needs «Базовая цена» too. */
     discounts: canManage && status.data?.enabled === true && status.data?.basePrice === true && status.data?.discounts === true,
     isLoading: canManage && status.isLoading,
@@ -193,6 +198,40 @@ export function useAutoPriceMutations() {
   const save = useMutation({
     mutationFn: (input: AutoPriceSettingsInput) => pricingApi.autoPrice.saveSettings(input),
     onSuccess: (overview) => qc.setQueryData(pricingKeys.autoPrice, overview),
+  });
+  return { save };
+}
+
+/** «Снижение цены»: settings, the plan of every pilot property (now, or at a local day + hour), the journal. */
+export function useLowering(enabled: boolean, at?: LoweringAt) {
+  return useQuery({
+    queryKey: [...pricingKeys.lowering, at?.day ?? 'now', at?.hour ?? -1],
+    queryFn: () => pricingApi.lowering.get(at),
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+/** The plan with settings not saved yet; `key` changes only when the draft does (debounced by the caller). */
+export function useLoweringPreview(enabled: boolean, settings: LoweringSettings | null, key: string, at?: LoweringAt) {
+  return useQuery({
+    queryKey: [...pricingKeys.lowering, 'preview', key, at?.day ?? 'now', at?.hour ?? -1],
+    queryFn: () => pricingApi.lowering.preview(settings!, at),
+    enabled: enabled && !!settings,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useLoweringMutations() {
+  const qc = useQueryClient();
+  const save = useMutation({
+    mutationFn: (input: { enabled: boolean; settings: LoweringSettings }) => pricingApi.lowering.save(input),
+    onSuccess: (overview) => {
+      qc.setQueryData([...pricingKeys.lowering, 'now', -1], overview);
+      void qc.invalidateQueries({ queryKey: pricingKeys.lowering });
+    },
   });
   return { save };
 }

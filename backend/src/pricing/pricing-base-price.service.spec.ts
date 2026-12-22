@@ -34,6 +34,8 @@ function setup(
     open?: Record<string, number>;
     /** «Автоцены»: night → percent the rule put on. */
     auto?: Record<string, number>;
+    /** «Снижение цены»: night → Booking / Airbnb percents. */
+    lowering?: Record<string, { b: number; a: number }>;
     minPrice?: number | null;
     /** «Скидка» rows of the property. */
     discounts?: Array<{ id?: string; dateFrom: string; dateTo: string; pct: number; channels: string[]; name?: string | null; propertyId?: string }>;
@@ -141,6 +143,9 @@ function setup(
     }),
     rows: () => discountRows,
   };
+  const loweringRepo = {
+    find: jest.fn(async () => Object.entries(opts.lowering ?? {}).map(([date, p]) => ({ propertyId: PROP, date, pctBooking: p.b, pctAirbnb: p.a }))),
+  };
   const svc = new PricingBasePriceService(
     cfg,
     pricing as unknown as PricingService,
@@ -154,8 +159,9 @@ function setup(
     autoRepo as unknown as Repository<PropertyAutoPriceEntity>,
     events as never,
     discountRepo as never,
+    loweringRepo as never,
   );
-  return { svc, baseRepo, qb, channelRepo, nightPriceRepo, dates, tx, dataSource, sync, autoRepo, events, discountRepo };
+  return { svc, baseRepo, qb, channelRepo, nightPriceRepo, dates, tx, dataSource, sync, autoRepo, events, discountRepo, loweringRepo };
 }
 
 const NOV = { from: '2026-11-01', to: '2026-11-04' };
@@ -473,6 +479,32 @@ describe('PricingBasePriceService — «Автоцены» on the Booking price'
       await s.svc.previewBooking(OWNER, PROP, NOV);
       expect(targetsOf(s.dates.previewPrices.mock.calls)[0]).toEqual(['2026-11-01', 500]);
     }
+  });
+
+  describe('«Снижение цены» really sending', () => {
+    const LOW_LIVE = { ZODOMUS_PROMOTIONS_LOWERING_ENABLED: true, ZODOMUS_PROMOTIONS_LOWERING_DRY_RUN: false };
+    it('its Booking percents take the place of «Автоцены» (never both)', async () => {
+      const s = setup({ base, env: { ...AUTO_ON, ...LOW_LIVE }, auto: { '2026-11-01': -10, '2026-11-02': -10 }, lowering: { '2026-11-01': { b: -20, a: -5 }, '2026-11-03': { b: 0, a: -5 } } });
+      await s.svc.previewBooking(OWNER, PROP, NOV);
+      expect(targetsOf(s.dates.previewPrices.mock.calls)).toEqual([
+        ['2026-11-01', 400],
+        ['2026-11-02', 500],
+        ['2026-11-03', 284],
+      ]);
+      expect(s.autoRepo.find).not.toHaveBeenCalled();
+    });
+    it('in «Только показывать» the lowering is not read: «Автоцены» as before', async () => {
+      const s = setup({ base, env: { ...AUTO_ON, ZODOMUS_PROMOTIONS_LOWERING_ENABLED: true }, auto: { '2026-11-01': -10 }, lowering: { '2026-11-01': { b: -20, a: -20 } } });
+      await s.svc.previewBooking(OWNER, PROP, NOV);
+      expect(targetsOf(s.dates.previewPrices.mock.calls)[0]).toEqual(['2026-11-01', 450]);
+      expect(s.loweringRepo.find).not.toHaveBeenCalled();
+    });
+    it('its table missing: logged, the base price applies', async () => {
+      const s = setup({ base, env: LOW_LIVE });
+      s.loweringRepo.find.mockRejectedValueOnce(new Error('relation "property_lowering_prices" does not exist'));
+      await s.svc.previewBooking(OWNER, PROP, NOV);
+      expect(targetsOf(s.dates.previewPrices.mock.calls)[0]).toEqual(['2026-11-01', 500]);
+    });
   });
 
   it('the percents passed in replace the stored ones (the run sends before it stores)', async () => {

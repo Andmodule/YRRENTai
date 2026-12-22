@@ -33,6 +33,10 @@ export type PricingFlags = {
   autoPriceHour: number;
   /** IANA zone of that hour (Europe/Warsaw by default). */
   autoPriceTimeZone: string;
+  /** «Снижение цены» (hourly, by lead time / occupancy / gaps): needs `basePrice` plus ZODOMUS_PROMOTIONS_LOWERING_ENABLED. */
+  lowering: boolean;
+  /** «Только показывать» of «Снижение цены» (ZODOMUS_PROMOTIONS_LOWERING_DRY_RUN, default true). */
+  loweringDryRun: boolean;
 };
 
 /** Env values arrive transformed by envSchema (booleans/numbers); strings are tolerated for safety. */
@@ -110,6 +114,12 @@ export class PricingConfig {
         enabled &&
         toBool(config.get('ZODOMUS_PROMOTIONS_GUEST_PRICE_ENABLED'), false) &&
         toBool(config.get('ZODOMUS_PROMOTIONS_AIRBNB_DEALS_ENABLED'), false),
+      lowering:
+        enabled &&
+        toBool(config.get('ZODOMUS_PROMOTIONS_GUEST_PRICE_ENABLED'), false) &&
+        toBool(config.get('ZODOMUS_PROMOTIONS_BASE_PRICE_ENABLED'), false) &&
+        toBool(config.get('ZODOMUS_PROMOTIONS_LOWERING_ENABLED'), false),
+      loweringDryRun: toBool(config.get('ZODOMUS_PROMOTIONS_LOWERING_DRY_RUN'), true),
       autoPriceDryRun: toBool(config.get('ZODOMUS_PROMOTIONS_AUTOPRICE_DRY_RUN'), true),
       autoPriceHour: toHour(config.get('ZODOMUS_PROMOTIONS_AUTOPRICE_HOUR'), 6),
       autoPriceTimeZone: toTimeZone(config.get('ZODOMUS_PROMOTIONS_AUTOPRICE_TZ'), 'Europe/Warsaw'),
@@ -124,7 +134,7 @@ export class PricingConfig {
     };
     if (this.flags.enabled) {
       this.logger.log(
-        `Booking promotions ENABLED — dryRun=${this.flags.dryRun}, allowlist=${this.flags.allowlist.size || 'all'}, channel=${this.flags.channelId}, autoRules=${this.flags.autoRules}, occupancy=${this.flags.occupancy}, guestPrice=${this.flags.guestPrice}, basePrice=${this.flags.basePrice}, autoPrice=${this.flags.autoPrice} (dryRun=${this.flags.autoPriceDryRun}), discounts=${this.flags.discounts}, airbnbDeals=${this.flags.airbnbDeals}`,
+        `Booking promotions ENABLED — dryRun=${this.flags.dryRun}, allowlist=${this.flags.allowlist.size || 'all'}, channel=${this.flags.channelId}, autoRules=${this.flags.autoRules}, occupancy=${this.flags.occupancy}, guestPrice=${this.flags.guestPrice}, basePrice=${this.flags.basePrice}, autoPrice=${this.flags.autoPrice} (dryRun=${this.flags.autoPriceDryRun}), lowering=${this.flags.lowering} (dryRun=${this.flags.loweringDryRun}), discounts=${this.flags.discounts}, airbnbDeals=${this.flags.airbnbDeals}`,
       );
     }
   }
@@ -138,6 +148,14 @@ export class PricingConfig {
    * The pilot list may name a property either way: by its RentAI id or by its Booking hotel id
    * (the number people see in the extranet — the one that ends up in the env by hand).
    */
+  /**
+   * «Снижение цены» really sends: its percents then take the place of «Автоцены» (the two never add up) — on Booking
+   * and on Airbnb's own price.
+   */
+  get loweringLive(): boolean {
+    return this.flags.lowering && !this.flags.loweringDryRun && !this.flags.dryRun;
+  }
+
   isInAllowlist(propertyId: string, externalPropertyId?: string | null): boolean {
     const list = this.flags.allowlist;
     if (list.size === 0 || list.has(propertyId.toLowerCase())) return true;
