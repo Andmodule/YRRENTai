@@ -537,17 +537,56 @@ describe('PricingLoweringService — live', () => {
     await s.svc.tick(hour(18)); // try 1
     await s.svc.tick(hour(19)); // try 2
     await s.svc.tick(hour(20)); // try 3
-    expect(s.stored.has(TODAY)).toBe(false);
-    const rows = s.runs.length;
-    (s.events.emit as jest.Mock).mockClear();
-    await s.svc.tick(hour(21)); // waits: Booking not asked, Airbnb gets its part
-    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
+    // The Booking part was never taken; the Airbnb part went with the first try.
     expect(s.stored.get(TODAY)).toEqual({ b: 0, a: -30 });
-    expect(s.events.emit).toHaveBeenCalledWith(AIRBNB_OWN_PRICES_CHANGED, { propertyId: PILOT.id, from: TODAY, to: TODAY });
-    expect(s.runs).toHaveLength(rows + 1);
-    await s.svc.tick(hour(22)); // still waiting, nothing new: no request, no journal row
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
-    expect(s.runs).toHaveLength(rows + 1);
+    const rows = s.runs.length;
+    await s.svc.tick(hour(21)); // waits: no request, no journal row
+    await s.svc.tick(hour(22));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
+    expect(s.runs).toHaveLength(rows);
+  });
+
+  it('a job failed because Booking refused its only range: the night is counted, the property does not pause', async () => {
+    const s = setup({ enabled: true, env: LIVE, failFirst: true, jobState: 'failed' });
+    await s.svc.tick(hour(18));
+    expect(s.runs[0]!.result).toMatchObject({ error: 'JOB_FAILED', failed: 1 });
+    // The other nights were not sent (not their fault): tried again at once, not paused.
+    await s.svc.tick(hour(19));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
+  });
+
+  it('a night refused again and again on its way back to the standard waits too (no request every 30 min)', async () => {
+    const s = setup({ enabled: false, env: LIVE, failFirst: true, stored: { [TODAY]: { b: -10, a: -10 } } });
+    for (const h of [18, 19, 20, 21, 22]) await s.svc.tick(hour(h));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
+  });
+
+  it('«Автоцены» nights that all wait do not start a full check every 30 min', async () => {
+    const s = setup({ env: LIVE, failFirst: true, autoStored: { [TODAY]: -10 } });
+    s.settingsRepo.find.mockResolvedValue([] as never);
+    (s.autoRepo as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn(() => ({
+      select: () => ({ where: () => ({ getRawMany: async () => [{ propertyId: PILOT.id }] }) }),
+    }));
+    for (const h of [18, 19, 20, 21, 22]) await s.svc.tick(hour(h));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
+    expect(s.autoStored.size).toBe(1);
+  });
+
+  it('a check that only corrected Booking is in the journal', async () => {
+    const s = setup({ enabled: true, env: LIVE, stored: { '2027-03-10': { b: -15, a: -15 }, '2027-03-11': { b: -15, a: -15 }, '2027-03-12': { b: -10, a: -10 }, '2027-03-13': { b: -10, a: -10 } } });
+    await s.svc.tick(hour(3));
+    expect(s.runs).toHaveLength(1);
+    expect(s.runs[0]!.nights).toEqual([]);
+  });
+
+  it('the daily check also runs later in the window when 03:00 was missed (busy)', async () => {
+    const s = setup({ enabled: true, env: LIVE, busy: true, stored: { '2027-03-10': { b: -15, a: -15 }, '2027-03-11': { b: -15, a: -15 }, '2027-03-12': { b: -10, a: -10 }, '2027-03-13': { b: -10, a: -10 } } });
+    await s.svc.tick(hour(3));
+    await s.svc.tick(hour(4));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
+    await s.svc.tick(hour(7)); // past the window: unchanged nights are not sent
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
   });
 
   it('a waiting night that goes back to the standard does not wait', async () => {
@@ -581,10 +620,10 @@ describe('PricingLoweringService — live', () => {
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
   });
 
-  it('a stopped job pauses the property and stores nothing', async () => {
+  it('a job failed with nothing per range pauses the property; only the Airbnb parts are stored', async () => {
     const s = setup({ enabled: true, env: LIVE, jobState: 'failed' });
     await s.svc.tick(hour(18));
-    expect(s.stored.size).toBe(0);
+    expect([...s.stored.values()].every((p) => p.b === 0 && p.a < 0)).toBe(true);
     expect(s.runs[0]!.result).toMatchObject({ error: 'JOB_FAILED' });
     await s.svc.tick(new Date(hour(18).getTime() + 30 * 60_000));
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
@@ -607,11 +646,11 @@ describe('PricingLoweringService — live', () => {
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(4);
   });
 
-  it('a night read back differently is not stored and goes again', async () => {
+  it('a night read back differently keeps its Booking percent and goes again', async () => {
     const s = setup({ enabled: true, env: LIVE, mismatchFirst: true });
     await s.svc.tick(hour(18));
-    expect(s.stored.has('2027-03-10')).toBe(false);
-    expect(s.stored.size).toBe(3);
+    expect(s.stored.get(TODAY)).toEqual({ b: 0, a: -30 });
+    expect(s.stored.size).toBe(4);
     await s.svc.tick(hour(19));
     expect(sentOf(s, 1).map(([d]) => d)).toEqual(['2027-03-10']);
   });
@@ -637,28 +676,29 @@ describe('PricingLoweringService — live', () => {
     expect(s.runs[0]!.result).toMatchObject({ cleared: 1 });
   });
 
-  it('busy: nothing stored, the next hour tries again', async () => {
+  it('busy: the Booking parts are not stored (they go next time), the Airbnb parts go on', async () => {
     const s = setup({ enabled: true, env: LIVE, busy: true });
     await s.svc.tick(hour(18));
-    expect(s.stored.size).toBe(0);
+    expect([...s.stored.values()].every((p) => p.b === 0)).toBe(true);
     expect(s.runs[0]!.result).toMatchObject({ error: 'BUSY' });
-    expect(s.events.emit).not.toHaveBeenCalled();
+    await s.svc.tick(hour(19));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
   });
 
-  it('Booking failing one night: that night is not stored and goes again', async () => {
+  it('Booking failing one night: its Booking percent is not stored and it goes again', async () => {
     const s = setup({ enabled: true, env: LIVE, failFirst: true });
     await s.svc.tick(hour(18));
-    expect(s.stored.has('2027-03-10')).toBe(false);
-    expect(s.stored.size).toBe(3);
+    expect(s.stored.get(TODAY)).toEqual({ b: 0, a: -30 });
+    expect(s.stored.get('2027-03-11')).toEqual({ b: -15, a: -15 });
     expect(s.runs[0]!.result).toMatchObject({ failed: 1 });
     await s.svc.tick(hour(19));
     expect(sentOf(s, 1).map(([d]) => d)).toEqual(['2027-03-10']);
   });
 
-  it('a send that throws: nothing stored, error in the journal', async () => {
+  it('a send that throws: no Booking percent stored, error in the journal', async () => {
     const s = setup({ enabled: true, env: LIVE, sendThrows: new Error('Zodomus 500') });
     await s.svc.tick(hour(18));
-    expect(s.stored.size).toBe(0);
+    expect([...s.stored.values()].every((p) => p.b === 0)).toBe(true);
     expect(s.runs[0]!.result).toMatchObject({ error: 'Zodomus 500' });
   });
 

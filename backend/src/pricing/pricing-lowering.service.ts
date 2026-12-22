@@ -55,8 +55,9 @@ const JOURNAL_DAYS = 90;
 const JOURNAL_SHOWN = 40;
 /** Refusals in a row after which a night is tried once a day only. */
 const FAIL_LIMIT = 3;
-/** Local hour of the daily full check against Booking. */
+/** Local hour of the daily full check against Booking, and how many hours it may still run after it. */
 const RECONCILE_HOUR = 3;
+const RECONCILE_WINDOW_H = 3;
 /** Longest pause of a property after runs that failed as a whole. */
 const PAUSE_MAX_MS = 4 * 3_600_000;
 
@@ -150,8 +151,8 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
   private readonly pending = new Set<string>();
   /** Property → local day of its last full check against Booking (see runOne). */
   private readonly reconciledDay = new Map<string, string>();
-  /** `${propertyId}|${night}` → refusals in a row and when it may go again (ms). */
-  private readonly failures = new Map<string, { count: number; next: number }>();
+  /** `${propertyId}|${night}` → refusals in a row of the same Booking percent, and when it may go again (ms). */
+  private readonly failures = new Map<string, { count: number; next: number; target: number }>();
   /** Property → runs failed as a whole in a row and until when it pauses (ms). */
   private readonly paused = new Map<string, { count: number; until: number }>();
   /** Owners whose broken settings were already logged. */
@@ -533,14 +534,14 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
    * One property: plan, send to Booking, store what Booking took, tell Airbnb, write the journal.
    *
    * Normally only nights whose percent changed go out. A full check - every night that carries a percent, plus the
-   * nights «Автоцены» left an adjustment on - runs once a day at RECONCILE_HOUR local time, and at once whenever
+   * nights «Автоцены» left an adjustment on - runs once a local day from RECONCILE_HOUR, and at once whenever
    * «Автоцены» nights are waiting to be taken over: the run compares with Booking and writes only the difference, so
    * prices undone by a manual send or a failed run are made good.
    *
-   * A night Booking refused or read back differently is not stored and goes again; after FAIL_LIMIT such answers in
-   * a row - once a day. A run that failed as a whole (Zodomus down, a throw, a stopped job) counts against the
-   * property, not its nights: it pauses 1 h, 2 h, then PAUSE_MAX_MS. Nights going back to the standard
-   * never wait.
+   * A night Booking refused or read back differently keeps its Booking percent and goes again; after FAIL_LIMIT
+   * refusals of the same price - once a day (a new price goes at once). Zodomus not reached at all (a throw, a job
+   * failed with nothing per range) counts against the property, not its nights: it pauses 1 h, 2 h, then
+   * PAUSE_MAX_MS. The Airbnb part of a night never waits for Booking.
    */
   async runOne(property: PropertyEntity, saved: LoweringSettingsView, now: Date = new Date()): Promise<void> {
     const block = this.blockOf(property);
@@ -580,7 +581,6 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
 
     const today = row.at.day;
     const extra = await this.autoPriceLeftovers(property.id, today);
-    const full = (row.at.hour === RECONCILE_HOUR && this.reconciledDay.get(property.id) !== today) || extra.length > 0;
     const next = new Map(current);
     for (const d of clear) next.delete(d);
     for (const [d, p] of set) next.set(d, p);
@@ -588,18 +588,30 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     const bOf = (m: ReadonlyMap<string, { b: number; a: number }>, d: string) => m.get(d)?.b ?? 0;
     const aOf = (m: ReadonlyMap<string, { b: number; a: number }>, d: string) => m.get(d)?.a ?? 0;
     const changedB = new Set(touched.filter((d) => bOf(current, d) !== bOf(next, d)));
+    // A night Booking refused FAIL_LIMIT times for the same price waits; a new price for it (a new decision,
+    // the standard included) goes at once.
+    const isWaiting = (d: string) => {
+      const f = this.failures.get(`${property.id}|${d}`);
+      return !!f && f.next > nowMs && f.target === bOf(next, d);
+    };
+    // The daily check: in the RECONCILE_HOUR window, once a local day (a busy or paused run tries again within it).
+    const daily =
+      row.at.hour >= RECONCILE_HOUR && row.at.hour < RECONCILE_HOUR + RECONCILE_WINDOW_H && this.reconciledDay.get(property.id) !== today;
+    // «Автоцены» nights to take over: at once, unless all of them wait.
+    const full = daily || extra.some((d) => !isWaiting(d));
     const candidates = full
       ? [...new Set([...changedB, ...[...next].filter(([, p]) => p.b !== 0).map(([d]) => d), ...extra])].filter((d) => d >= today)
       : [...changedB];
-    // A night that keeps being refused waits — unless it goes back to the standard.
-    const waiting = new Set(
-      candidates.filter((d) => bOf(next, d) !== 0 && (this.failures.get(`${property.id}|${d}`)?.next ?? 0) > nowMs),
-    );
+    const waiting = new Set(candidates.filter(isWaiting));
     const bookingDates = candidates.filter((d) => !waiting.has(d)).sort();
     if (!full && set.size === 0 && clear.length === 0) return;
 
+    /** Refused by Booking (its range failed, or read back differently): counted against the night. */
     const failed = new Set<string>();
+    /** Not sent, through no fault of the night (the job stopped before it): goes again, not counted. */
+    const notSent = new Set<string>();
     let reached = true;
+    /** Zodomus not reachable at all (a throw, or a job that failed with nothing to say per range): the property pauses. */
     let whole = false;
     const onBooking = new Set<string>();
     try {
@@ -609,24 +621,24 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
         const want = new Set(bookingDates);
         const res = await this.dates.runPricesAuto(property.id, new Map([...all].filter(([d]) => want.has(d))));
         if (!res) {
-          // Another run of the property is going: nothing stored, nothing counted.
+          // Another run of the property is going: nothing counted, the Booking part goes again.
           result.error = 'BUSY';
           reached = false;
         } else {
           result.sent = res.ranges.length;
-          for (const c of res.plan?.changes ?? []) onBooking.add(c.date);
           if (res.job) {
             result.mismatched = res.job.verify?.mismatched.length ?? 0;
+            for (const f of res.job.failed) for (const d of bookingDates) if (d >= f.dateFrom && d < f.dateToExclusive) failed.add(d);
+            // Read back differently: not taken either.
+            for (const d of res.job.verify?.mismatched ?? []) if (want.has(d)) failed.add(d);
             if (res.job.state === 'failed' || res.job.state === 'stopped') {
+              // Booking refused ranges (counted above) or the job stopped before the rest: those are not taken.
               result.error = `JOB_${res.job.state.toUpperCase()}`;
-              whole = true;
-              for (const d of bookingDates) failed.add(d);
-            } else {
-              for (const f of res.job.failed) for (const d of bookingDates) if (d >= f.dateFrom && d < f.dateToExclusive) failed.add(d);
-              // Read back differently: not taken either.
-              for (const d of res.job.verify?.mismatched ?? []) if (want.has(d)) failed.add(d);
+              if (res.job.failed.length === 0) whole = true;
+              for (const d of bookingDates) if (!failed.has(d)) notSent.add(d);
             }
           }
+          for (const c of res.plan?.changes ?? []) if (!failed.has(c.date) && !notSent.has(c.date)) onBooking.add(c.date);
         }
       } else {
         result.sent = 0;
@@ -638,71 +650,70 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`price lowering property=${property.id} failed: ${result.error}`);
     }
     result.failed = failed.size;
+    const taken = (d: string) => reached && !whole && bookingDates.includes(d) && !failed.has(d) && !notSent.has(d);
 
     if (whole) {
       const count = (paused?.count ?? 0) + 1;
       this.paused.set(property.id, { count, until: nowMs + Math.min(PAUSE_MAX_MS, 3_600_000 * 2 ** (count - 1)) });
     } else if (reached) {
       this.paused.delete(property.id);
-      // Only a night's own answer counts against it.
+      // Only a night's own answer counts against it, for the price it was refused.
       for (const d of bookingDates) {
         const key = `${property.id}|${d}`;
         if (failed.has(d)) {
-          const count = (this.failures.get(key)?.count ?? 0) + 1;
-          this.failures.set(key, { count, next: count >= FAIL_LIMIT ? nowMs + 86_400_000 : 0 });
-        } else {
+          const before = this.failures.get(key);
+          const target = bOf(next, d);
+          const count = before && before.target === target ? before.count + 1 : 1;
+          this.failures.set(key, { count, next: count >= FAIL_LIMIT ? nowMs + 86_400_000 : 0, target });
+        } else if (!notSent.has(d)) {
           this.failures.delete(key);
         }
       }
     }
 
-    let stored = 0;
-    if (reached && !whole) {
-      // Refused: the stored percent stays as it was, so a later run sends the night again. Waiting: the Airbnb part
-      // goes on, the Booking part stays as it is on Booking.
-      const setOk = new Map<string, { b: number; a: number }>();
-      const clearOk: string[] = [];
-      for (const d of touched) {
-        if (failed.has(d)) continue;
-        const p = waiting.has(d) && changedB.has(d) ? { b: bOf(current, d), a: aOf(next, d) } : next.get(d);
-        if (!p || (p.b === 0 && p.a === 0)) {
-          if (current.has(d)) clearOk.push(d);
-        } else if (bOf(current, d) !== p.b || aOf(current, d) !== p.a) {
-          setOk.set(d, p);
-        }
-      }
-      stored = setOk.size + clearOk.length;
-      try {
-        await this.store(property.id, setOk, clearOk);
-        if (full) {
-          this.reconciledDay.set(property.id, today);
-          const takenOver = extra.filter((d) => !failed.has(d) && !waiting.has(d));
-          if (takenOver.length) await this.autoRepo.delete({ propertyId: property.id, date: In(takenOver) });
-        }
-        // Airbnb: nights whose Airbnb percent changed, and nights Booking had to be corrected on (Airbnb was likely
-        // off the same way). A full check that found nothing to correct asks Airbnb nothing.
-        const airbnbDates = [
-          ...new Set([
-            ...[...setOk.keys(), ...clearOk].filter((d) => aOf(current, d) !== (setOk.get(d)?.a ?? 0)),
-            ...[...onBooking].filter((d) => !failed.has(d)),
-          ]),
-        ]
-          .filter((d) => d >= today)
-          .sort();
-        if (airbnbDates.length) this.airbnbChanged(property.id, airbnbDates[0]!, airbnbDates[airbnbDates.length - 1]!);
-      } catch (e) {
-        result.error = e instanceof Error ? e.message : String(e);
-        this.logger.warn(`price lowering property=${property.id}: not stored — ${result.error}`);
+    // What RentAI stores: a night whose Booking part was not taken (refused, not sent, waiting, Zodomus not reached)
+    // keeps its Booking percent as it was - that is what Booking shows - and a later run sends it again. Its Airbnb
+    // part goes on: Airbnb is independent of Booking.
+    const setOk = new Map<string, { b: number; a: number }>();
+    const clearOk: string[] = [];
+    for (const d of touched) {
+      const p = changedB.has(d) && !taken(d) ? { b: bOf(current, d), a: aOf(next, d) } : next.get(d);
+      if (!p || (p.b === 0 && p.a === 0)) {
+        if (current.has(d)) clearOk.push(d);
+      } else if (bOf(current, d) !== p.b || aOf(current, d) !== p.a) {
+        setOk.set(d, p);
       }
     }
-    // Quiet when nothing was stored and nothing went wrong (a full check with nothing to correct, nights waiting).
-    if (stored === 0 && failed.size === 0 && !result.error) return;
+    let takenOver: string[] = [];
+    try {
+      await this.store(property.id, setOk, clearOk);
+      if (full && reached && !whole) {
+        this.reconciledDay.set(property.id, today);
+        takenOver = extra.filter(taken);
+        if (takenOver.length) await this.autoRepo.delete({ propertyId: property.id, date: In(takenOver) });
+      }
+      // Airbnb: nights whose Airbnb percent changed, and nights Booking was corrected on (Airbnb was likely off the
+      // same way). A full check that found nothing to correct asks Airbnb nothing.
+      const airbnbDates = [
+        ...new Set([...[...setOk.keys(), ...clearOk].filter((d) => aOf(current, d) !== (setOk.get(d)?.a ?? 0)), ...onBooking]),
+      ]
+        .filter((d) => d >= today)
+        .sort();
+      if (airbnbDates.length) this.airbnbChanged(property.id, airbnbDates[0]!, airbnbDates[airbnbDates.length - 1]!);
+    } catch (e) {
+      result.error = e instanceof Error ? e.message : String(e);
+      this.logger.warn(`price lowering property=${property.id}: not stored — ${result.error}`);
+    }
+    // Quiet only when nothing changed anywhere and nothing went wrong (a check with nothing to correct, nights waiting).
+    const stored = setOk.size + clearOk.length;
+    if (stored === 0 && onBooking.size === 0 && takenOver.length === 0 && failed.size === 0 && !result.error) return;
+    // The journal says what was done: the nights stored, not the plan.
     await this.journal(
       property.id,
       false,
       planKey,
-      row.nights.filter((n) => set.has(n.date)),
-      clear,
+      row.nights.filter((n) => setOk.has(n.date)),
+      clearOk,
       result,
     );
   }
@@ -721,7 +732,8 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
         if (owner) out.add(owner);
       }
       return [...out];
-    } catch {
+    } catch (e) {
+      this.logger.warn(`price lowering: «Автоцены» owners unreadable — ${e instanceof Error ? e.message : String(e)}`);
       return [];
     }
   }
