@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import type { ChannelProfile } from '../api';
 import {
   airbnbNightPrice,
+  airbnbLengthOfStayRule,
   airbnbStayInput,
   bookingStayInput,
   countBookedOrClosed,
@@ -240,6 +241,36 @@ describe('Airbnb prices', () => {
     });
     const m = guestPriceBreakdown(airbnbStayInput({ dates: month, profile: p, nightPrices: {}, guests: 2, labels }).input);
     assert.equal(m.lines.find((l) => l.kind === 'length_of_stay')?.label, 'Месяц');
+  });
+
+  it('«Продолжительность поездки»: the discount with the most nights reached wins, one only', () => {
+    const q = (n: number, prof: Parameters<typeof airbnbLengthOfStayRule>[1]) => airbnbLengthOfStayRule(n, prof);
+    const bagno = { weeklyPct: 15, monthlyPct: 30, stayDiscounts: [{ nights: 3, pct: 10 }] };
+    assert.equal(q(2, bagno), null);
+    assert.deepEqual(q(3, bagno), { nights: 3, pct: 10 });
+    assert.deepEqual(q(6, bagno), { nights: 3, pct: 10 });
+    assert.deepEqual(q(7, bagno), { nights: 7, pct: 15 });
+    assert.deepEqual(q(27, bagno), { nights: 7, pct: 15 });
+    assert.deepEqual(q(28, bagno), { nights: 28, pct: 30 });
+    // a longer custom one beats the weekly even when smaller; no weekly → the custom one goes on
+    assert.deepEqual(q(14, { weeklyPct: 15, stayDiscounts: [{ nights: 10, pct: 12 }] }), { nights: 10, pct: 12 });
+    assert.deepEqual(q(9, { stayDiscounts: [{ nights: 3, pct: 10 }] }), { nights: 3, pct: 10 });
+    // 0 % and a 7 / 28 among custom ones are ignored; nothing set → null
+    assert.equal(q(5, { weeklyPct: 0, stayDiscounts: [{ nights: 3, pct: 0 }] }), null);
+    assert.deepEqual(q(7, { weeklyPct: 15, stayDiscounts: [{ nights: 7, pct: 50 }] }), { nights: 7, pct: 15 });
+    assert.equal(q(30, {}), null);
+  });
+
+  it('3 nights at Bagno: −10 % on the nights, labelled with the nights', () => {
+    const dates = ['2026-11-02', '2026-11-03', '2026-11-04'];
+    const prof = profile({ channel: 'airbnb', nightly: 300, weeklyPct: 15, stayDiscounts: [{ nights: 3, pct: 10 }] });
+    const b = guestPriceBreakdown(
+      airbnbStayInput({ dates, profile: prof, nightPrices: {}, guests: 2, labels: { ...labels, stay: (n) => `от ${n}` } }).input,
+    );
+    assert.equal(b.room, 810);
+    assert.equal(b.lines.find((l) => l.kind === 'length_of_stay')?.label, 'от 3');
+    const two = guestPriceBreakdown(airbnbStayInput({ dates: dates.slice(0, 2), profile: prof, nightPrices: {}, guests: 2, labels }).input);
+    assert.equal(two.lines.some((l) => l.kind === 'length_of_stay'), false);
   });
 
   it('nights with no Airbnb price are listed; the discount still goes by all picked nights', () => {

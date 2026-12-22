@@ -96,6 +96,8 @@ export interface ChannelProfile {
   extraDiscounts: { label: string; pct: number }[];
   weeklyPct: number | null;
   monthlyPct: number | null;
+  /** Airbnb «Продолжительность поездки» other than 7 / 28 nights; filled in only by the daily Airbnb read. */
+  stayDiscounts?: { nights: number; pct: number }[];
   /** Airbnb nightly prices until the API: weekday / Fri–Sat. */
   nightly: number | null;
   weekendNightly: number | null;
@@ -153,6 +155,8 @@ export interface AirbnbDiscountsRead extends AirbnbDeals {
   appliedAt: string | null;
   weeklyPct: number | null;
   monthlyPct: number | null;
+  /** «Продолжительность поездки» other than 7 / 28 nights (absent on an older server). */
+  stayDiscounts?: { nights: number; pct: number }[];
   /** Airbnb rules RentAI does not know, as sent. */
   other: string[];
   error: string | null;

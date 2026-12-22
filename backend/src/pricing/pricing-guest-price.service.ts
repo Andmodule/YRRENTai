@@ -19,6 +19,7 @@ import {
   PropertyChannelProfileEntity,
   type ExtraDiscount,
   type GuestPriceChannel,
+  type StayDiscount,
 } from './entities/property-channel-profile.entity';
 import { PropertyChannelNightPriceEntity } from './entities/property-channel-night-price.entity';
 import { PriceObservationEntity, type GuestPriceScenario } from './entities/price-observation.entity';
@@ -43,6 +44,8 @@ export type ChannelProfileView = {
   extraDiscounts: ExtraDiscount[];
   weeklyPct: number | null;
   monthlyPct: number | null;
+  /** Airbnb «Продолжительность поездки» other than 7 / 28 nights (from the daily Airbnb read only). */
+  stayDiscounts: StayDiscount[];
   nightly: number | null;
   weekendNightly: number | null;
   /** Nothing saved yet for this channel. */
@@ -101,6 +104,7 @@ function emptyProfile(channel: GuestPriceChannel): ChannelProfileView {
     extraDiscounts: [],
     weeklyPct: null,
     monthlyPct: null,
+    stayDiscounts: [],
     nightly: null,
     weekendNightly: null,
     isDefault: true,
@@ -116,6 +120,7 @@ function profileView(row: PropertyChannelProfileEntity): ChannelProfileView {
     extraDiscounts: row.extraDiscounts ?? [],
     weeklyPct: row.weeklyPct,
     monthlyPct: row.monthlyPct,
+    stayDiscounts: row.stayDiscounts ?? [],
     nightly: toMajor(row.nightlyMinor),
     weekendNightly: toMajor(row.weekendNightlyMinor),
     isDefault: false,
@@ -223,6 +228,9 @@ export class PricingGuestPriceService {
     try {
       return await work();
     } catch (e) {
+      if (e instanceof QueryFailedError && (e as { driverError?: { code?: string } }).driverError?.code === '42703') {
+        throw new ServiceUnavailableException('Нет новых столбцов скидок: запустите SQL миграции 1779400000000-airbnb-stay-discounts (doc/zodomus/DISCOUNTS.md)');
+      }
       if (e instanceof QueryFailedError && (e as { driverError?: { code?: string } }).driverError?.code === '42P01') {
         throw new ServiceUnavailableException(
           'Таблицы цены для гостя не созданы: запустите миграцию 1778600000000-pricing-guest-price',

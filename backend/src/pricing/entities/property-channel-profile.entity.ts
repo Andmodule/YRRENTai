@@ -8,6 +8,9 @@ export const GUEST_PRICE_CHANNELS: readonly GuestPriceChannel[] = ['booking', 'a
 /** A discount RentAI cannot read from the channel, typed in by hand (found by a calibration). */
 export type ExtraDiscount = { label: string; pct: number };
 
+/** Airbnb «Продолжительность поездки»: from `nights` nights, `pct` % off. */
+export type StayDiscount = { nights: number; pct: number };
+
 /**
  * «Цена для гостя»: what a channel adds to or takes from the price a guest pays, per property.
  * Money in minor units of the property's channel currency; null = not set.
@@ -46,6 +49,10 @@ export class PropertyChannelProfileEntity {
 
   @Column({ type: 'smallint', nullable: true })
   monthlyPct!: number | null;
+
+  /** Airbnb length-of-stay discounts other than 7 / 28 nights; filled in only by the daily Airbnb read (migration 1779400000000). */
+  @Column({ type: 'jsonb', nullable: true })
+  stayDiscounts!: StayDiscount[] | null;
 
   /** Airbnb nightly price until the channel is connected through the API; Fri and Sat nights use the weekend one. */
   @Column({ type: 'integer', nullable: true })

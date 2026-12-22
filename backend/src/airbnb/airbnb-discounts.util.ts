@@ -12,7 +12,12 @@ export type AirbnbDiscounts = {
   earlyBirdMonths: number | null;
 };
 
+/** Airbnb «Продолжительность поездки»: from `nights` nights, `pct` % off (7 and 28 are the weekly / monthly fields). */
+export type AirbnbStayDiscount = { nights: number; pct: number };
+
 export type AirbnbDiscountsRead = AirbnbDiscounts & {
+  /** Length-of-stay discounts other than 7 and 28 nights, by nights ascending. */
+  stayDiscounts: AirbnbStayDiscount[];
   /** Rules RentAI has no field for (or cannot read), as short text. */
   other: string[];
 };
@@ -27,6 +32,8 @@ export const NO_AIRBNB_DISCOUNTS: AirbnbDiscounts = {
 };
 
 const OTHER_MAX = 10;
+const STAY_MAX = 10;
+const STAY_NIGHTS_MAX = 365;
 
 function obj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -70,6 +77,7 @@ export function parseAirbnbDiscounts(body: unknown): AirbnbDiscountsRead | null 
   if (!rules) return null;
   const out: AirbnbDiscounts = { ...NO_AIRBNB_DISCOUNTS };
   const other: string[] = [];
+  const stays: AirbnbStayDiscount[] = [];
   for (const rule of rules) {
     const r = obj(rule);
     const change = num(r?.priceChange);
@@ -94,10 +102,22 @@ export function parseAirbnbDiscounts(body: unknown): AirbnbDiscountsRead | null 
         out.earlyBirdPct = pct;
         out.earlyBirdMonths = monthsOf(days);
         known = true;
+      } else if (
+        type === 'STAYED_AT_LEAST_X_DAYS' &&
+        days >= 2 &&
+        days <= STAY_NIGHTS_MAX &&
+        days !== 7 &&
+        days !== 28 &&
+        stays.length < STAY_MAX &&
+        !stays.some((s) => s.nights === days)
+      ) {
+        stays.push({ nights: days, pct });
+        known = true;
       }
     }
     if (!known) other.push(describe(rule));
   }
   if (other.length > OTHER_MAX) other.splice(OTHER_MAX, other.length, `и ещё ${other.length - OTHER_MAX}`);
-  return { ...out, other };
+  stays.sort((a, b) => a.nights - b.nights);
+  return { ...out, stayDiscounts: stays, other };
 }

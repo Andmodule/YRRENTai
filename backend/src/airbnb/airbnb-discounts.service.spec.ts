@@ -81,10 +81,21 @@ describe('AirbnbDiscountsService', () => {
   it('dry run off: fills in only the discount fields of the Airbnb profile and the deals', async () => {
     const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
     const v = await s.svc.readNow(USER, PARK);
-    expect(s.profile.upsert).toHaveBeenCalledWith({ propertyId: PARK, channel: 'airbnb', weeklyPct: 10, monthlyPct: null }, ['propertyId', 'channel']);
+    expect(s.profile.upsert).toHaveBeenCalledWith(
+      { propertyId: PARK, channel: 'airbnb', weeklyPct: 10, monthlyPct: null, stayDiscounts: null }, ['propertyId', 'channel']);
     expect(s.deals.upsert).toHaveBeenCalledWith(
       { propertyId: PARK, lastMinutePct: null, lastMinuteDays: null, earlyBirdPct: null, earlyBirdMonths: null }, ['propertyId']);
     expect(v.appliedAt).not.toBeNull();
+  });
+
+  it('a length-of-stay discount alone: shown, filled in, and it is not «no discounts»', async () => {
+    const s = setup({ ZODOMUS_AIRBNB_READ_DISCOUNTS_DRY_RUN: false });
+    s.client.get.mockResolvedValue(good([{ ruleType: 'STAYED_AT_LEAST_X_DAYS', thresholdOne: 3, priceChange: -10, priceChangeType: 'PERCENT' }]));
+    const v = await s.svc.readNow(USER, PARK);
+    expect(v).toMatchObject({ stayDiscounts: [{ nights: 3, pct: 10 }], other: [], weeklyPct: null });
+    expect(v.appliedAt).toBe(v.readAt);
+    expect(s.profile.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ stayDiscounts: [{ nights: 3, pct: 10 }], weeklyPct: null }), ['propertyId', 'channel']);
   });
 
   it('dry run off, deals flag off: its table is not touched', async () => {
@@ -227,6 +238,12 @@ describe('AirbnbDiscountsService', () => {
     s.listings.findOne.mockRejectedValueOnce(new Error('db'));
     await s.svc.tick();
     expect(s.client.get).toHaveBeenCalledTimes(4);
+  });
+
+  it('columns of 1779400000000 missing: the button names that SQL', async () => {
+    const s = setup();
+    s.reads.findOne.mockRejectedValue(new QueryFailedError('q', [], Object.assign(new Error('no column'), { code: '42703' }) as never));
+    await expect(s.svc.readNow(USER, PARK)).rejects.toThrow('1779400000000');
   });
 
   it('migration not run: the button says so, the timer stops quietly', async () => {
