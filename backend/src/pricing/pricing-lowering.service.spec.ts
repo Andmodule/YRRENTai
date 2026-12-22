@@ -590,6 +590,27 @@ describe('PricingLoweringService — live', () => {
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
   });
 
+  it('every range refused again after two pauses: now it is the nights - counted, no more pauses', async () => {
+    const s = setup({ enabled: true, env: LIVE });
+    const allRefused = async (_id: string, targets: Map<string, number>) => {
+      const changes = [...targets].map(([date, price]) => ({ date, price }));
+      const ranges = changes.map((c) => ({ dateFrom: c.date, dateToExclusive: addDays(c.date, 1) }));
+      return {
+        plan: { nights: changes.length, changes, skipped: {}, alreadyClosed: [] },
+        ranges,
+        job: { state: 'stopped', sent: 0, failed: ranges.slice(0, 3).map((r) => ({ ...r, detail: '400' })), verify: null },
+      } as never;
+    };
+    s.dates.runPricesAuto.mockImplementation(allRefused);
+    const at = (min: number) => new Date(hour(18).getTime() + min * 60_000);
+    await s.svc.tick(at(0)); // pause 1 h
+    await s.svc.tick(at(60)); // pause 2 h
+    await s.svc.tick(at(180)); // third time: the nights are counted
+    expect(s.runs[2]!.result).toMatchObject({ failed: 3 });
+    await s.svc.tick(at(210)); // not paused: the next run goes
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(4);
+  });
+
   it('a stopped job: the ranges written before the stop are taken, the untried ones go again uncounted', async () => {
     const s = setup({ enabled: true, env: LIVE });
     s.dates.runPricesAuto.mockImplementationOnce(async (_id: string, targets: Map<string, number>) => {

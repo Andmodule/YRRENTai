@@ -60,6 +60,8 @@ const RECONCILE_HOUR = 3;
 const RECONCILE_WINDOW_H = 3;
 /** Longest pause of a property after runs that failed as a whole. */
 const PAUSE_MAX_MS = 4 * 3_600_000;
+/** Pauses in a row after which «every range refused» counts against the nights. */
+const PAUSES_BEFORE_COUNTING = 2;
 
 export type LoweringBlock = 'DATES_OFF' | 'NOT_ON_BOOKING' | 'NOT_IN_PILOT' | null;
 type Pcts = { b: number; a: number };
@@ -647,8 +649,9 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
             result.mismatched = job.verify?.mismatched.length ?? 0;
             if (job.state === 'failed' || job.state === 'stopped') result.error = `JOB_${job.state.toUpperCase()}`;
             const inRange = (d: string, r: { dateFrom: string; dateToExclusive: string }) => d >= r.dateFrom && d < r.dateToExclusive;
-            if (job.sent === 0 && job.failed.length >= 2) {
+            if (job.sent === 0 && job.failed.length >= 2 && (paused?.count ?? 0) < PAUSES_BEFORE_COUNTING) {
               // Every range refused: Zodomus is failing, not the nights - the property pauses, nothing is counted.
+              // After PAUSES_BEFORE_COUNTING such pauses in a row it is the nights (Booking refuses them): counted.
               whole = true;
               for (const d of bookingDates) notSent.add(d);
             } else {
