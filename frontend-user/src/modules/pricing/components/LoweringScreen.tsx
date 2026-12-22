@@ -772,6 +772,7 @@ function JournalRow({ run }: { run: LoweringRun }) {
     r.sent != null && r.sent > 0 ? t('sent', { count: r.sent }) : null,
     r.failed ? t('failed', { count: r.failed }) : null,
     r.mismatched ? t('mismatched', { count: r.mismatched }) : null,
+    r.held ? t('held', { count: r.held }) : null,
   ].filter(Boolean);
   return (
     <li className="space-y-2 px-4 py-3 sm:px-5">

@@ -55,6 +55,8 @@ export type LoweringRunResult = {
   /** Nights Booking did not take: not stored, the next hour tries them again. */
   failed: number;
   mismatched: number;
+  /** Nights whose Booking part was not taken yet (refused, not sent, waiting, paused): their Airbnb part went. */
+  held?: number;
   /** Why nothing could be done (busy, Booking error, not in the pilot …). */
   error?: string;
 };

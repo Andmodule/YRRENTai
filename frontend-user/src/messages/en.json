@@ -2685,6 +2685,7 @@
         "sent": "{count, plural, one {# request to Booking} other {# requests to Booking}}",
         "failed": "Booking did not take {count}: again in an hour",
         "mismatched": "mismatched on check: {count}",
+        "held": "Not taken by Booking yet (the Airbnb price went): {count}",
         "show": "Nights",
         "hide": "Hide",
         "backToStandard": "standard price",

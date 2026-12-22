@@ -122,6 +122,7 @@ function setup(
         job: changes.length
           ? {
               state: opts.jobState ?? 'done',
+              sent: opts.failFirst ? Math.max(0, changes.length - 1) : changes.length,
               failed: opts.failFirst ? [{ dateFrom: changes[0]!.date, dateToExclusive: addDays(changes[0]!.date, 1), detail: 'x' }] : [],
               verify: { checked: changes.length, mismatched: opts.mismatchFirst ? [changes[0]!.date] : [] },
             }
@@ -589,6 +590,64 @@ describe('PricingLoweringService — live', () => {
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
   });
 
+  it('a stopped job: the ranges written before the stop are taken, the untried ones go again uncounted', async () => {
+    const s = setup({ enabled: true, env: LIVE });
+    s.dates.runPricesAuto.mockImplementationOnce(async (_id: string, targets: Map<string, number>) => {
+      const changes = [...targets].map(([date, price]) => ({ date, price }));
+      const ranges = changes.map((c) => ({ dateFrom: c.date, dateToExclusive: addDays(c.date, 1) }));
+      // 10th written, 11th-13th... the 11th, 12th, 13th refused → stopped; nothing after.
+      return {
+        plan: { nights: changes.length, changes, skipped: {}, alreadyClosed: [] },
+        ranges,
+        job: { state: 'stopped', sent: 1, failed: ranges.slice(1, 4).map((r) => ({ ...r, detail: '400' })), verify: { checked: 1, mismatched: [] } },
+      } as never;
+    });
+    await s.svc.tick(hour(18));
+    expect(s.stored.get(TODAY)).toEqual({ b: -30, a: -30 });
+    expect(s.stored.get('2027-03-11')).toEqual({ b: 0, a: -15 });
+    expect(s.runs[0]!.result).toMatchObject({ error: 'JOB_STOPPED', failed: 3, held: 3 });
+  });
+
+  it('a night refused on its way back to the standard is sent again next run though its percent stays 0', async () => {
+    const s = setup({ enabled: true, env: LIVE, stored: { [TODAY]: { b: -10, a: -10 } } });
+    s.dates.runPricesAuto.mockImplementationOnce(async () => ({
+      plan: { nights: 1, changes: [{ date: TODAY, price: 70 }], skipped: {}, alreadyClosed: [] },
+      ranges: [{ dateFrom: TODAY, dateToExclusive: '2027-03-11' }],
+      job: { state: 'done', sent: 1, failed: [], verify: { checked: 1, mismatched: [TODAY] } },
+    }) as never);
+    await s.svc.tick(hour(18)); // −10 → −30: read back differently
+    expect(s.stored.get(TODAY)).toEqual({ b: -10, a: -30 });
+    await s.svc.saveSettings(OWNER, { enabled: false, settings: LEAD_ONLY });
+    await idle(); // −10 → 0 goes (and is taken)
+    expect(s.stored.has(TODAY)).toBe(false);
+    const calls = s.dates.runPricesAuto.mock.calls.length;
+    await s.svc.tick(hour(19)); // nothing doubtful left: no request
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(calls);
+  });
+
+  it('a doubtful night with an unchanged percent is sent again in the next run', async () => {
+    const s = setup({ enabled: true, env: LIVE, mismatchFirst: true });
+    await s.svc.tick(hour(18));
+    // Same plan an hour later: the 10th (−30, Booking read back differently) goes again on its own.
+    await s.svc.tick(hour(19));
+    expect(sentOf(s, 1).map(([d]) => d)).toEqual([TODAY]);
+  });
+
+  it('paused: Booking is not asked, the pause holds, the Airbnb parts still go', async () => {
+    const s = setup({ enabled: true, env: LIVE, sendThrows: new Error('Zodomus 503') });
+    await s.svc.tick(hour(18)); // throws → paused 1 h
+    expect(s.stored.get(TODAY)).toEqual({ b: 0, a: -30 });
+    s.dealsRepo.findOne.mockResolvedValue({ lastMinutePct: 25, lastMinuteDays: 5, earlyBirdPct: null, earlyBirdMonths: null } as never);
+    (s.events.emit as jest.Mock).mockClear();
+    await s.svc.tick(new Date(hour(18).getTime() + 30 * 60_000));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
+    expect(s.stored.get(TODAY)).toEqual({ b: 0, a: -5 });
+    expect(s.events.emit).toHaveBeenCalledWith(AIRBNB_OWN_PRICES_CHANGED, expect.objectContaining({ from: TODAY }));
+    // Still paused: half an hour later Booking is not asked either.
+    await s.svc.tick(new Date(hour(18).getTime() + 45 * 60_000));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
+  });
+
   it('a waiting night that goes back to the standard does not wait', async () => {
     const s = setup({ enabled: true, env: LIVE, failFirst: true, stored: { [TODAY]: { b: -10, a: -10 } } });
     for (const h of [18, 19, 20, 21]) await s.svc.tick(hour(h));
@@ -620,11 +679,24 @@ describe('PricingLoweringService — live', () => {
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
   });
 
-  it('a job failed with nothing per range pauses the property; only the Airbnb parts are stored', async () => {
-    const s = setup({ enabled: true, env: LIVE, jobState: 'failed' });
+  it('every range refused: Zodomus is failing - the property pauses, only the Airbnb parts are stored', async () => {
+    const s = setup({ enabled: true, env: LIVE });
+    s.dates.runPricesAuto.mockImplementationOnce(async (_id: string, targets: Map<string, number>) => {
+      const changes = [...targets].map(([date, price]) => ({ date, price }));
+      return {
+        plan: { nights: changes.length, changes, skipped: {}, alreadyClosed: [] },
+        ranges: changes.map((c) => ({ dateFrom: c.date, dateToExclusive: addDays(c.date, 1) })),
+        job: {
+          state: 'stopped',
+          sent: 0,
+          failed: changes.slice(0, 3).map((c) => ({ dateFrom: c.date, dateToExclusive: addDays(c.date, 1), detail: '503' })),
+          verify: null,
+        },
+      } as never;
+    });
     await s.svc.tick(hour(18));
     expect([...s.stored.values()].every((p) => p.b === 0 && p.a < 0)).toBe(true);
-    expect(s.runs[0]!.result).toMatchObject({ error: 'JOB_FAILED' });
+    expect(s.runs[0]!.result).toMatchObject({ error: 'JOB_STOPPED', failed: 0 });
     await s.svc.tick(new Date(hour(18).getTime() + 30 * 60_000));
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
   });

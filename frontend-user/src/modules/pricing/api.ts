@@ -564,6 +564,7 @@ export interface LoweringRunResult {
   sent: number | null;
   failed: number;
   mismatched: number;
+  held?: number;
   error?: string;
 }
 export interface LoweringRun {

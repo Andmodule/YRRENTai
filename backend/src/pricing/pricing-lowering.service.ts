@@ -155,6 +155,8 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
   private readonly failures = new Map<string, { count: number; next: number; target: number }>();
   /** Property → runs failed as a whole in a row and until when it pauses (ms). */
   private readonly paused = new Map<string, { count: number; until: number }>();
+  /** Property → nights whose Booking outcome is unknown: sent again until Booking is seen to take them. */
+  private readonly doubtful = new Map<string, Set<string>>();
   /** Owners whose broken settings were already logged. */
   private readonly brokenLogged = new Set<string>();
 
@@ -255,6 +257,7 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     for (const p of await this.propertyService.findAllByOwner(ownerId).catch(() => [] as PropertyEntity[])) {
       this.paused.delete(p.id);
       for (const k of [...this.failures.keys()]) if (k.startsWith(`${p.id}|`)) this.failures.delete(k);
+      // Doubtful nights stay doubtful: they go with the run that follows.
     }
     // Live: a change (switching off above all — prices back to the standard) acts at once, in the background.
     if (!this.dryRun && settingsKey(before) !== settingsKey({ enabled: input.enabled, settings })) this.runNow(ownerId);
@@ -505,6 +508,10 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
       if (this.lastCleanupDay !== day) {
         this.lastCleanupDay = day;
         for (const k of [...this.failures.keys()]) if (k.slice(-10) < addDays(day, -1)) this.failures.delete(k);
+        for (const [id, nights] of this.doubtful) {
+          for (const d of [...nights]) if (d < addDays(day, -1)) nights.delete(d);
+          if (!nights.size) this.doubtful.delete(id);
+        }
         await this.runRepo.delete({ runAt: LessThan(new Date(now.getTime() - JOURNAL_DAYS * 86_400_000)) });
         // Nights long past keep nothing to say.
         await this.pricesRepo.delete({ date: LessThan(addDays(day, -2)) });
@@ -539,9 +546,10 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
    * prices undone by a manual send or a failed run are made good.
    *
    * A night Booking refused or read back differently keeps its Booking percent and goes again; after FAIL_LIMIT
-   * refusals of the same price - once a day (a new price goes at once). Zodomus not reached at all (a throw, a job
-   * failed with nothing per range) counts against the property, not its nights: it pauses 1 h, 2 h, then
-   * PAUSE_MAX_MS. The Airbnb part of a night never waits for Booking.
+   * refusals of the same percent - once a day (a new percent goes at once). Every night whose outcome is unknown
+   * goes again in the next runs even when its percent did not change, until Booking is seen to take it. Zodomus not reached at all (a throw, a job
+   * with every range refused) counts against the property, not its nights: it pauses 1 h, 2 h, then
+   * PAUSE_MAX_MS. The Airbnb part of a night never waits for Booking, a pause included.
    */
   async runOne(property: PropertyEntity, saved: LoweringSettingsView, now: Date = new Date()): Promise<void> {
     const block = this.blockOf(property);
@@ -552,7 +560,8 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     }
     const nowMs = now.getTime();
     const paused = this.paused.get(property.id);
-    if (!this.dryRun && !block && paused && paused.until > nowMs) return;
+    /** Paused after Zodomus was not reached: Booking is not asked, the Airbnb parts still go. */
+    const pausedNow = !this.dryRun && !block && !!paused && paused.until > nowMs;
     const { row, set, clear, current, wanted } = await this.compute(property, saved, undefined, now);
     const dryRun = this.dryRun;
     const planKey = planKeyOf(wanted);
@@ -597,14 +606,21 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     // The daily check: in the RECONCILE_HOUR window, once a local day (a busy or paused run tries again within it).
     const daily =
       row.at.hour >= RECONCILE_HOUR && row.at.hour < RECONCILE_HOUR + RECONCILE_WINDOW_H && this.reconciledDay.get(property.id) !== today;
+    // Nights whose Booking outcome is unknown (refused, read back differently, not reached): sent again even when
+    // their percent did not change (back at the standard included), until Booking is seen to show it.
+    const doubtful = [...(this.doubtful.get(property.id) ?? [])].filter((d) => d >= today && !isWaiting(d));
     // «Автоцены» nights to take over: at once, unless all of them wait.
-    const full = daily || extra.some((d) => !isWaiting(d));
-    const candidates = full
-      ? [...new Set([...changedB, ...[...next].filter(([, p]) => p.b !== 0).map(([d]) => d), ...extra])].filter((d) => d >= today)
-      : [...changedB];
+    const full = !pausedNow && (daily || extra.some((d) => !isWaiting(d)));
+    const candidates = pausedNow
+      ? []
+      : full
+        ? [...new Set([...changedB, ...[...next].filter(([, p]) => p.b !== 0).map(([d]) => d), ...extra, ...doubtful])].filter(
+            (d) => d >= today,
+          )
+        : [...new Set([...changedB, ...doubtful])];
     const waiting = new Set(candidates.filter(isWaiting));
     const bookingDates = candidates.filter((d) => !waiting.has(d)).sort();
-    if (!full && set.size === 0 && clear.length === 0) return;
+    if (!full && set.size === 0 && clear.length === 0 && bookingDates.length === 0) return;
 
     /** Refused by Booking (its range failed, or read back differently): counted against the night. */
     const failed = new Set<string>();
@@ -626,16 +642,23 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
           reached = false;
         } else {
           result.sent = res.ranges.length;
-          if (res.job) {
-            result.mismatched = res.job.verify?.mismatched.length ?? 0;
-            for (const f of res.job.failed) for (const d of bookingDates) if (d >= f.dateFrom && d < f.dateToExclusive) failed.add(d);
-            // Read back differently: not taken either.
-            for (const d of res.job.verify?.mismatched ?? []) if (want.has(d)) failed.add(d);
-            if (res.job.state === 'failed' || res.job.state === 'stopped') {
-              // Booking refused ranges (counted above) or the job stopped before the rest: those are not taken.
-              result.error = `JOB_${res.job.state.toUpperCase()}`;
-              if (res.job.failed.length === 0) whole = true;
-              for (const d of bookingDates) if (!failed.has(d)) notSent.add(d);
+          const job = res.job;
+          if (job) {
+            result.mismatched = job.verify?.mismatched.length ?? 0;
+            if (job.state === 'failed' || job.state === 'stopped') result.error = `JOB_${job.state.toUpperCase()}`;
+            const inRange = (d: string, r: { dateFrom: string; dateToExclusive: string }) => d >= r.dateFrom && d < r.dateToExclusive;
+            if (job.sent === 0 && job.failed.length >= 2) {
+              // Every range refused: Zodomus is failing, not the nights - the property pauses, nothing is counted.
+              whole = true;
+              for (const d of bookingDates) notSent.add(d);
+            } else {
+              // Ranges go in order and a stop ends the loop: the first sent + failed ones were tried, the rest not.
+              const tried = res.ranges.slice(0, job.sent + job.failed.length);
+              const untried = res.ranges.slice(job.sent + job.failed.length);
+              for (const f of job.failed) for (const d of bookingDates) if (inRange(d, f)) failed.add(d);
+              // Read back differently: not taken either.
+              for (const d of job.verify?.mismatched ?? []) if (want.has(d)) failed.add(d);
+              for (const d of bookingDates) if (!failed.has(d) && untried.some((r) => inRange(d, r)) && !tried.some((r) => inRange(d, r))) notSent.add(d);
             }
           }
           for (const c of res.plan?.changes ?? []) if (!failed.has(c.date) && !notSent.has(c.date)) onBooking.add(c.date);
@@ -651,11 +674,22 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     }
     result.failed = failed.size;
     const taken = (d: string) => reached && !whole && bookingDates.includes(d) && !failed.has(d) && !notSent.has(d);
+    // What Booking shows is unknown for nights that went out and were not seen taken: remembered until they are.
+    if (bookingDates.length) {
+      const set0 = this.doubtful.get(property.id) ?? new Set<string>();
+      for (const d of bookingDates) {
+        if (taken(d)) set0.delete(d);
+        else if (reached || whole) set0.add(d);
+      }
+      if (set0.size) this.doubtful.set(property.id, set0);
+      else this.doubtful.delete(property.id);
+    }
 
     if (whole) {
       const count = (paused?.count ?? 0) + 1;
       this.paused.set(property.id, { count, until: nowMs + Math.min(PAUSE_MAX_MS, 3_600_000 * 2 ** (count - 1)) });
-    } else if (reached) {
+    } else if (reached && bookingDates.length) {
+      // Only a run that asked Booking says anything about the pause or the nights.
       this.paused.delete(property.id);
       // Only a night's own answer counts against it, for the price it was refused.
       for (const d of bookingDates) {
@@ -687,7 +721,8 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     let takenOver: string[] = [];
     try {
       await this.store(property.id, setOk, clearOk);
-      if (full && reached && !whole) {
+      // The day counts as checked only when every night was tried.
+      if (full && reached && !whole && notSent.size === 0) {
         this.reconciledDay.set(property.id, today);
         takenOver = extra.filter(taken);
         if (takenOver.length) await this.autoRepo.delete({ propertyId: property.id, date: In(takenOver) });
@@ -706,6 +741,11 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     }
     // Quiet only when nothing changed anywhere and nothing went wrong (a check with nothing to correct, nights waiting).
     const stored = setOk.size + clearOk.length;
+    // Counted by what was done: a night whose Booking part was not taken is «held».
+    result.changed = setOk.size;
+    result.cleared = clearOk.length;
+    const held = touched.filter((d) => changedB.has(d) && !taken(d)).length;
+    if (held) result.held = held;
     if (stored === 0 && onBooking.size === 0 && takenOver.length === 0 && failed.size === 0 && !result.error) return;
     // The journal says what was done: the nights stored, not the plan.
     await this.journal(

@@ -2685,6 +2685,7 @@
         "sent": "{count, plural, one {# запрос в Booking} few {# запроса в Booking} other {# запросов в Booking}}",
         "failed": "Booking не принял {count}: повторим через час",
         "mismatched": "не совпало при проверке: {count}",
+        "held": "Booking пока не принял (цена для Airbnb ушла): {count}",
         "show": "Ночи",
         "hide": "Свернуть",
         "backToStandard": "стандартная цена",
