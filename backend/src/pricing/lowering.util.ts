@@ -60,8 +60,9 @@ export const HORIZON_MIN = 14;
 export const HORIZON_MAX = 180;
 export const MAX_DISCOUNT_MAX = 70;
 export const MAX_RAISE_MAX = 50;
-/** The smooth slide moves in steps of this many percent. */
+/** The smooth slide moves in steps of this many percent (1 % when the whole slide is under 10 %). */
 export const SMOOTH_STEP = 5;
+export const smoothStep = (maxPct: number): number => (maxPct >= 2 * SMOOTH_STEP ? SMOOTH_STEP : 1);
 
 /**
  * The manager's ladder (2026-12-09): not let 3 days before −10 %, the day before −5 %, on the arrival day at 08:00,
@@ -206,7 +207,8 @@ export function leadDiscount(
     if (left <= 0) return { pct: lead.smooth.maxPct, steps: [] };
     // Whole steps of SMOOTH_STEP %: a night's price moves a few times, not every hour (fewer Booking requests).
     const raw = (lead.smooth.maxPct * (span - left)) / span;
-    return { pct: Math.min(lead.smooth.maxPct, Math.floor(raw / SMOOTH_STEP) * SMOOTH_STEP), steps: [] };
+    const step = smoothStep(lead.smooth.maxPct);
+    return { pct: Math.min(lead.smooth.maxPct, Math.floor(raw / step) * step), steps: [] };
   }
   const steps = sortLadder(lead.ladder).filter((s) => (s.kind === 'days' ? daysTo <= s.days : daysTo === 0 && hour >= s.hour));
   return { pct: steps.reduce((sum, s) => sum + s.pct, 0), steps };

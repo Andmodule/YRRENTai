@@ -57,6 +57,10 @@ function setup(
     failFirst?: boolean;
     /** Booking reads the first night back differently. */
     mismatchFirst?: boolean;
+    /** Booking already shows every price sent: the plan has no changes. */
+    bookingAlready?: boolean;
+    /** The send job ends in this state. */
+    jobState?: 'done' | 'failed';
     /** «Скидка» rows. */
     spans?: Array<{ dateFrom: string; dateTo: string; pct: number; channels: string[] }>;
     /** «Автоцены» adjustments left: night → pct. */
@@ -111,13 +115,13 @@ function setup(
     runPricesAuto: jest.fn(async (_id: string, targets: Map<string, number>) => {
       if (opts.sendThrows) throw opts.sendThrows;
       if (opts.busy) return null;
-      const changes = [...targets].map(([date, price]) => ({ date, price }));
+      const changes = opts.bookingAlready ? [] : [...targets].map(([date, price]) => ({ date, price }));
       return {
         plan: { nights: changes.length, changes, skipped: {}, alreadyClosed: [] },
         ranges: changes.length ? [{ from: changes[0]!.date }] : [],
         job: changes.length
           ? {
-              state: 'done',
+              state: opts.jobState ?? 'done',
               failed: opts.failFirst ? [{ dateFrom: changes[0]!.date, dateToExclusive: addDays(changes[0]!.date, 1), detail: 'x' }] : [],
               verify: { checked: changes.length, mismatched: opts.mismatchFirst ? [changes[0]!.date] : [] },
             }
@@ -125,7 +129,10 @@ function setup(
       };
     }),
   };
-  const propertyService = { findAllByOwner: jest.fn(async () => opts.properties ?? [PILOT, OTHER, OFF_BOOKING]) };
+  const propertyService = {
+    findAllByOwner: jest.fn(async () => opts.properties ?? [PILOT, OTHER, OFF_BOOKING]),
+    getOwnerIdByPropertyId: jest.fn(async () => OWNER_ID),
+  };
   const removeDates = async (w: { propertyId?: string; date: { _value: string[] | string; _type?: string } }) => {
     if (Array.isArray(w.date._value)) (w.date._value as string[]).forEach((d) => stored.delete(d));
   };
@@ -150,8 +157,10 @@ function setup(
     }),
   };
   const pricesRepo = {
-    find: jest.fn(async ({ where }: { where: { propertyId: string } }) =>
-      where.propertyId !== PILOT.id ? [] : [...stored].map(([date, p]) => ({ propertyId: PILOT.id, date, pctBooking: p.b, pctAirbnb: p.a })),
+    find: jest.fn(async ({ where }: { where: { propertyId: string | { _value: string[] } } }) =>
+      where.propertyId !== PILOT.id && !(typeof where.propertyId === 'object' && where.propertyId._value.includes(PILOT.id))
+        ? []
+        : [...stored].map(([date, p]) => ({ propertyId: PILOT.id, date, pctBooking: p.b, pctAirbnb: p.a })),
     ),
     count: jest.fn(async ({ where }: { where: { propertyId: string | { _value: string[] } } }) =>
       where.propertyId === PILOT.id || (typeof where.propertyId === 'object' && where.propertyId._value.includes(PILOT.id)) ? stored.size : 0,
@@ -197,7 +206,7 @@ function setup(
     autoRepo as never,
     events as never,
   );
-  return { svc, cfg, stored, runs, dates, basePrice, settingsRepo, pricesRepo, runRepo, dealsRepo, events, bookingRepo, autoStored };
+  return { svc, cfg, stored, runs, dates, basePrice, settingsRepo, pricesRepo, runRepo, dealsRepo, events, bookingRepo, autoStored, autoRepo, propertyService };
 }
 
 type S = ReturnType<typeof setup>;
@@ -456,28 +465,58 @@ describe('PricingLoweringService — live', () => {
     expect(sentOf(t, 1)).toEqual([['2027-03-10', 65]]);
   });
 
-  it('the next morning (a new day): every night with a percent is checked against Booking once', async () => {
+  it('the next morning: only the nights whose step changed go out', async () => {
     const s = setup({ enabled: true, env: LIVE });
     await s.svc.tick(hour(18));
     await s.svc.tick(hour(8, '2027-03-11'));
-    // 11th −20 (08:00), 12th −15, 13th −10 (unchanged, checked), 14th new −10; Booking writes only the difference.
+    // 11th: −15 → −20 (08:00); 12th: −10 → −15 (1 day); 14th: new −10 (3 days); 13th unchanged.
     expect(sentOf(s, 1)).toEqual([
       ['2027-03-11', 80],
+      ['2027-03-12', 85],
+      ['2027-03-14', 90],
+    ]);
+  });
+
+  it('03:00 local: every night with a percent is checked against Booking once a day', async () => {
+    const s = setup({ enabled: true, env: LIVE });
+    await s.svc.tick(hour(18));
+    await s.svc.tick(hour(3, '2027-03-11'));
+    // 11th −15 (unchanged, checked), 12th −15, 13th −10 (unchanged, checked), 14th new −10.
+    expect(sentOf(s, 1)).toEqual([
+      ['2027-03-11', 85],
       ['2027-03-12', 85],
       ['2027-03-13', 90],
       ['2027-03-14', 90],
     ]);
-    // Later that day: nothing changed, nothing sent.
-    await s.svc.tick(hour(9, '2027-03-11'));
+    // The same hour again (half an hour later): not checked twice.
+    await s.svc.tick(new Date(hour(3, '2027-03-11').getTime() + 30 * 60_000));
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
   });
 
-  it('the first run after a start re-sends stored nights even when nothing changed (a manual send undid them)', async () => {
+  it('a start alone checks nothing: stored nights unchanged → no request at all', async () => {
     const s = setup({ enabled: true, env: LIVE, stored: { '2027-03-10': { b: -30, a: -30 }, '2027-03-11': { b: -15, a: -15 }, '2027-03-12': { b: -10, a: -10 }, '2027-03-13': { b: -10, a: -10 } } });
     await s.svc.tick(hour(18));
-    expect(sentOf(s).map(([d]) => d)).toEqual(['2027-03-10', '2027-03-11', '2027-03-12', '2027-03-13']);
-    expect(s.runs).toHaveLength(0); // nothing changed: no journal row
-    expect(s.events.emit).toHaveBeenCalledWith(AIRBNB_OWN_PRICES_CHANGED, { propertyId: PILOT.id, from: '2027-03-10', to: '2027-03-13' });
+    expect(s.dates.runPricesAuto).not.toHaveBeenCalled();
+    expect(s.runs).toHaveLength(0);
+  });
+
+  it('the daily check that finds Booking right: no Airbnb request, no journal row', async () => {
+    const s = setup({ enabled: true, env: LIVE, bookingAlready: true, stored: { '2027-03-10': { b: -15, a: -15 }, '2027-03-11': { b: -15, a: -15 }, '2027-03-12': { b: -10, a: -10 }, '2027-03-13': { b: -10, a: -10 } } });
+    await s.svc.tick(hour(3));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
+    expect(s.events.emit).not.toHaveBeenCalled();
+    expect(s.runs).toHaveLength(0);
+  });
+
+  it('the daily check that corrected Booking: Airbnb is told about those nights only', async () => {
+    const s = setup({ enabled: true, env: LIVE, stored: { '2027-03-10': { b: -15, a: -15 }, '2027-03-11': { b: -15, a: -15 }, '2027-03-12': { b: -10, a: -10 }, '2027-03-13': { b: -10, a: -10 } } });
+    s.dates.runPricesAuto.mockImplementationOnce(async () => ({
+      plan: { nights: 1, changes: [{ date: '2027-03-11', price: 85 }], skipped: {}, alreadyClosed: [] },
+      ranges: [{ from: '2027-03-11' }],
+      job: { state: 'done', failed: [], verify: { checked: 1, mismatched: [] } },
+    }) as never);
+    await s.svc.tick(hour(3));
+    expect(s.events.emit).toHaveBeenCalledWith(AIRBNB_OWN_PRICES_CHANGED, { propertyId: PILOT.id, from: '2027-03-11', to: '2027-03-11' });
   });
 
   it('takes over nights «Автоцены» left an adjustment on: sent at our price, the adjustment removed', async () => {
@@ -493,14 +532,73 @@ describe('PricingLoweringService — live', () => {
     expect(s.autoStored.size).toBe(0);
   });
 
-  it('a night Booking keeps refusing: three tries, then once a day', async () => {
+  it('a night Booking keeps refusing: three tries, then once a day; its Airbnb part goes on meanwhile', async () => {
     const s = setup({ enabled: true, env: LIVE, failFirst: true });
-    await s.svc.tick(hour(18)); // try 1 (full)
+    await s.svc.tick(hour(18)); // try 1
     await s.svc.tick(hour(19)); // try 2
     await s.svc.tick(hour(20)); // try 3
-    await s.svc.tick(hour(21)); // waits
+    expect(s.stored.has(TODAY)).toBe(false);
+    const rows = s.runs.length;
+    (s.events.emit as jest.Mock).mockClear();
+    await s.svc.tick(hour(21)); // waits: Booking not asked, Airbnb gets its part
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
-    expect(s.stored.has('2027-03-10')).toBe(false);
+    expect(s.stored.get(TODAY)).toEqual({ b: 0, a: -30 });
+    expect(s.events.emit).toHaveBeenCalledWith(AIRBNB_OWN_PRICES_CHANGED, { propertyId: PILOT.id, from: TODAY, to: TODAY });
+    expect(s.runs).toHaveLength(rows + 1);
+    await s.svc.tick(hour(22)); // still waiting, nothing new: no request, no journal row
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
+    expect(s.runs).toHaveLength(rows + 1);
+  });
+
+  it('a waiting night that goes back to the standard does not wait', async () => {
+    const s = setup({ enabled: true, env: LIVE, failFirst: true, stored: { [TODAY]: { b: -10, a: -10 } } });
+    for (const h of [18, 19, 20, 21]) await s.svc.tick(hour(h));
+    expect(s.stored.get(TODAY)).toEqual({ b: -10, a: -30 }); // waiting: Booking part kept
+    await s.svc.saveSettings(OWNER, { enabled: false, settings: LEAD_ONLY });
+    await idle();
+    expect(sentOf(s, s.dates.runPricesAuto.mock.calls.length - 1).map(([d]) => d)).toContain(TODAY);
+  });
+
+  it('saving the settings lifts the wait of refused nights', async () => {
+    const s = setup({ enabled: true, env: LIVE, failFirst: true });
+    for (const h of [18, 19, 20]) await s.svc.tick(hour(h));
+    const settings = { ...LEAD_ONLY, limits: { ...LEAD_ONLY.limits, maxDiscountPct: 40 } };
+    await s.svc.saveSettings(OWNER, { enabled: true, settings });
+    await idle();
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(4);
+  });
+
+  it('a run that fails as a whole pauses the property (1 h, then 2 h), nights are not counted', async () => {
+    const s = setup({ enabled: true, env: LIVE, sendThrows: new Error('Zodomus 503') });
+    const at = (min: number) => new Date(hour(18).getTime() + min * 60_000);
+    await s.svc.tick(at(0)); // fails → pause 1 h
+    await s.svc.tick(at(30)); // paused
+    await s.svc.tick(at(60)); // fails → pause 2 h
+    await s.svc.tick(at(90)); // paused
+    await s.svc.tick(at(150)); // paused
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
+    await s.svc.tick(at(180)); // tries again
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
+  });
+
+  it('a stopped job pauses the property and stores nothing', async () => {
+    const s = setup({ enabled: true, env: LIVE, jobState: 'failed' });
+    await s.svc.tick(hour(18));
+    expect(s.stored.size).toBe(0);
+    expect(s.runs[0]!.result).toMatchObject({ error: 'JOB_FAILED' });
+    await s.svc.tick(new Date(hour(18).getTime() + 30 * 60_000));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the owners whose «Автоцены» nights are left even without lowering settings', async () => {
+    const s = setup({ env: LIVE, autoStored: { '2027-03-20': -10 } });
+    s.settingsRepo.find.mockResolvedValue([] as never);
+    (s.autoRepo as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn(() => ({
+      select: () => ({ where: () => ({ getRawMany: async () => [{ propertyId: PILOT.id }] }) }),
+    }));
+    await s.svc.tick(hour(18));
+    expect(sentOf(s)).toEqual([['2027-03-20', 100]]);
+    expect(s.autoStored.size).toBe(0);
   });
 
   it('«busy» does not count as a failure of the nights', async () => {
@@ -582,12 +680,12 @@ describe('PricingLoweringService — live', () => {
       settings: { ...LEAD_ONLY, lead: { ...LEAD_ONLY.lead, ladder: [{ kind: 'days', days: 1, pct: 10 }] } },
       stored: { '2027-03-10': { b: -10, a: -10 }, '2027-03-11': { b: -10, a: -10 } },
     });
-    await s.svc.tick(hour(17)); // the first run checks everything with Booking once
-    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
+    await s.svc.tick(hour(17)); // nothing changed: no request
+    expect(s.dates.runPricesAuto).not.toHaveBeenCalled();
     s.dealsRepo.findOne.mockResolvedValue({ lastMinutePct: 25, lastMinuteDays: 5, earlyBirdPct: null, earlyBirdMonths: null } as never);
     (s.events.emit as jest.Mock).mockClear();
     await s.svc.tick(hour(18));
-    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
+    expect(s.dates.runPricesAuto).not.toHaveBeenCalled();
     expect(s.stored.get('2027-03-10')).toEqual({ b: -10, a: -5 });
     expect(s.events.emit).toHaveBeenCalledWith(AIRBNB_OWN_PRICES_CHANGED, { propertyId: PILOT.id, from: '2027-03-10', to: '2027-03-11' });
   });

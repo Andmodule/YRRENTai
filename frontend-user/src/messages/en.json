@@ -2502,10 +2502,10 @@
       "intro": "The price of a free night goes down by itself as the arrival gets close, when the property sells slower than planned and on one- or two-night gaps between bookings. When it sells faster than planned, the price can go up. Checked every hour. Never below the minimum price or past the largest discount.",
       "mode": {
         "dry": "Preview only: the block is not switched on, no prices are sent. You see what would be done and why.",
-        "live": "On: every hour new prices of free nights go to Booking and Airbnb.",
+        "live": "On: every 30 minutes changed prices of free nights go to Booking and Airbnb.",
         "replacesAutoPrice": "Once really switched on, it replaces «Auto prices»: the two never run together, so discounts do not stack.",
         "airbnbFollowsBooking": "Airbnb takes its price from Booking now: the lowering reaches Airbnb through the Booking price, the separate Airbnb percent is not used.",
-        "leftovers": "{count, plural, one {# night keeps} other {# nights keep}} a percent set while the lowering was sending: Booking and Airbnb may still show a lowered price there. Back to the standard: switch sending on and the switch on this tab off (or «Send to Booking» for those nights; «Auto prices» running live take them over)."
+        "leftovers": "{count, plural, one {# night keeps} other {# nights keep}} a percent set while the lowering was sending: Booking and Airbnb may still show a lowered price there. Back to the standard: switch sending on and the switch on this tab off, or «Send to Booking» for those nights. If your «Auto prices» run live, they take these nights over."
       },
       "switch": {
         "title": "Price lowering",
@@ -2541,7 +2541,7 @@
         "smoothMiddle": "days before and reach by the check-in hour",
         "smoothAfter": "%",
         "smoothTo": "Percent at the check-in hour",
-        "smoothHint": "The discount grows in steps of 5 % as the arrival gets closer, without jumps.",
+        "smoothHint": "The discount grows in steps of 5 % (1 % when the whole discount is under 10 %) as the arrival gets closer, without jumps.",
         "offHint": "The price does not depend on how close the arrival is."
       },
       "occupancy": {

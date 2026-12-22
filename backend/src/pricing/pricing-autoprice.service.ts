@@ -493,6 +493,8 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
         // Booking has and sends only the difference, so a send that failed yesterday is made good today.
         const dates = [...new Set([...next.keys(), ...row.cleared, ...leftovers])].sort();
         let reached = true;
+        /** Left-behind lowering nights Booking did not take (refused, read back differently, job failed). */
+        const notTaken = new Set<string>();
         if (dates.length) {
           const all = await this.basePrice.bookingTargets(property.id, dates[0]!, dates[dates.length - 1]!, next);
           const wanted = new Set(dates);
@@ -511,6 +513,11 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
               );
               result.mismatched = res.job.verify?.mismatched.length ?? 0;
               if (res.job.state === 'failed' || res.job.state === 'stopped') result.error = `JOB_${res.job.state.toUpperCase()}`;
+              for (const d of leftovers) {
+                if (result.error || res.job.failed.some((f) => d >= f.dateFrom && d < f.dateToExclusive) || res.job.verify?.mismatched.includes(d)) {
+                  notTaken.add(d);
+                }
+              }
             }
           }
         } else {
@@ -519,8 +526,10 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
         // A run that reached Booking is stored even when some nights failed: the calendar marks them «not sent»
         // and tomorrow's run sends them again.
         if (reached && touches) await this.store(property.id, set, row.cleared);
-        if (reached && leftovers.length && !result.error && result.failed === 0) {
-          await this.loweringRepo!.delete({ propertyId: property.id, date: In(leftovers) });
+        if (reached && leftovers.length) {
+          // Taken night by night; Airbnb no longer counts the lowering (it is not sending), so it is told in any case.
+          const taken = leftovers.filter((d) => !notTaken.has(d));
+          if (taken.length) await this.loweringRepo!.delete({ propertyId: property.id, date: In(taken) });
           const e: AirbnbOwnPricesChanged = { propertyId: property.id, from: leftovers[0]!, to: leftovers[leftovers.length - 1]! };
           this.events?.emit(AIRBNB_OWN_PRICES_CHANGED, e);
         }

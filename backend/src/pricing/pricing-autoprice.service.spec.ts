@@ -595,6 +595,21 @@ describe('PricingAutoPriceService — daily run, live', () => {
     expect(s.events.emit).toHaveBeenCalledWith('pricing.airbnb-own-prices-changed', { propertyId: PILOT.id, from: '2026-12-20', to: '2026-12-20' });
   });
 
+  it('left-behind lowering nights are taken night by night; Airbnb is told even when one was refused', async () => {
+    const s = setup({ env: LIVE, settings: ON, lowering: { '2026-12-20': -30, '2026-12-21': -30, '2026-12-22': -30 } });
+    s.dates.runPricesAuto.mockImplementationOnce(async (_id: string, targets: Map<string, number>) => {
+      const changes = [...targets].map(([date, price]) => ({ date, price }));
+      return {
+        plan: { nights: changes.length, changes, skipped: {}, alreadyClosed: [] },
+        ranges: [{ from: changes[0]!.date }],
+        job: { state: 'done', failed: [{ dateFrom: '2026-12-20', dateToExclusive: '2026-12-21' }], verify: { checked: changes.length, mismatched: ['2026-12-22'] } },
+      } as never;
+    });
+    await s.svc.runAll();
+    expect([...s.lowering.keys()]).toEqual(['2026-12-20', '2026-12-22']);
+    expect(s.events.emit).toHaveBeenCalledWith('pricing.airbnb-own-prices-changed', { propertyId: PILOT.id, from: '2026-12-20', to: '2026-12-22' });
+  });
+
   it('left-behind lowering nights stay when Booking did not take the send', async () => {
     const s = setup({ env: LIVE, settings: ON, jobState: 'failed', lowering: { '2026-12-20': -30 } });
     await s.svc.runAll();

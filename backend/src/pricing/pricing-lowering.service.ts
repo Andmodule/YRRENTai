@@ -53,8 +53,12 @@ import {
 const TZ_SLACK_MS = 14 * 60 * 60 * 1000;
 const JOURNAL_DAYS = 90;
 const JOURNAL_SHOWN = 40;
-/** Failures in a row after which a night is tried once a day only. */
+/** Refusals in a row after which a night is tried once a day only. */
 const FAIL_LIMIT = 3;
+/** Local hour of the daily full check against Booking. */
+const RECONCILE_HOUR = 3;
+/** Longest pause of a property after runs that failed as a whole. */
+const PAUSE_MAX_MS = 4 * 3_600_000;
 
 export type LoweringBlock = 'DATES_OFF' | 'NOT_ON_BOOKING' | 'NOT_IN_PILOT' | null;
 type Pcts = { b: number; a: number };
@@ -144,10 +148,14 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
   private lastCleanupDay: string | null = null;
   private running = false;
   private readonly pending = new Set<string>();
-  /** Property → local day of its last full check against Booking (see runOne). Empty after a start. */
+  /** Property → local day of its last full check against Booking (see runOne). */
   private readonly reconciledDay = new Map<string, string>();
-  /** `${propertyId}|${night}` → failures in a row and when it may go again (ms). */
+  /** `${propertyId}|${night}` → refusals in a row and when it may go again (ms). */
   private readonly failures = new Map<string, { count: number; next: number }>();
+  /** Property → runs failed as a whole in a row and until when it pauses (ms). */
+  private readonly paused = new Map<string, { count: number; until: number }>();
+  /** Owners whose broken settings were already logged. */
+  private readonly brokenLogged = new Set<string>();
 
   constructor(
     private readonly cfg: PricingConfig,
@@ -173,7 +181,7 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     if (!this.cfg.flags.lowering) return;
-    this.logger.log(`Price lowering ENABLED — hourly, dryRun=${this.dryRun}`);
+    this.logger.log(`Price lowering ENABLED — every 30 min, dryRun=${this.dryRun}`);
     this.timer = setInterval(() => void this.tick(), 60_000);
   }
 
@@ -226,7 +234,8 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     const settings = normalizeLowering(row.settings);
     if (!settings) {
       // Saved under other limits: switched off (prices back to the standard) until saved again.
-      this.logger.warn(`price lowering settings of owner ${ownerId} no longer valid — treated as off`);
+      if (!this.brokenLogged.has(ownerId)) this.logger.warn(`price lowering settings of owner ${ownerId} no longer valid — treated as off`);
+      this.brokenLogged.add(ownerId);
       return { enabled: false, settings: DEFAULT_LOWERING_SETTINGS, isDefault: false, broken: true };
     }
     return { enabled: row.enabled, settings, isDefault: false };
@@ -240,6 +249,12 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     const before = await this.settingsOf(ownerId);
     const settings = { ...input.settings, lead: { ...input.settings.lead, ladder: sortLadder(input.settings.lead.ladder) } };
     await this.tables(() => this.settingsRepo.upsert({ ownerId, enabled: input.enabled, settings }, ['ownerId']));
+    this.brokenLogged.delete(ownerId);
+    // A new decision is tried at once: no night of this owner waits from earlier refusals or pauses.
+    for (const p of await this.propertyService.findAllByOwner(ownerId).catch(() => [] as PropertyEntity[])) {
+      this.paused.delete(p.id);
+      for (const k of [...this.failures.keys()]) if (k.startsWith(`${p.id}|`)) this.failures.delete(k);
+    }
     // Live: a change (switching off above all — prices back to the standard) acts at once, in the background.
     if (!this.dryRun && settingsKey(before) !== settingsKey({ enabled: input.enabled, settings })) this.runNow(ownerId);
     return this.overview(user);
@@ -398,12 +413,14 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
       ),
     );
     const names = new Map(properties.map((p) => [p.id, p.name]));
-    const leftovers =
-      this.dryRun && properties.length
-        ? await this.pricesRepo
-            .count({ where: { propertyId: In(properties.map((p) => p.id)), date: MoreThanOrEqual(zonedDayHour(new Date(), this.cfg.flags.autoPriceTimeZone).day) } })
-            .catch(() => 0)
-        : 0;
+    let leftovers = 0;
+    if (this.dryRun && properties.length) {
+      const todayOf = new Map(properties.map((p) => [p.id, zonedDayHour(new Date(), this.zoneOf(p)).day]));
+      const rows = await this.pricesRepo
+        .find({ where: { propertyId: In(properties.map((p) => p.id)) }, select: { propertyId: true, date: true } })
+        .catch(() => [] as PropertyLoweringPriceEntity[]);
+      leftovers = rows.filter((r) => r.date >= (todayOf.get(r.propertyId) ?? r.date)).length;
+    }
     const runs = properties.length
       ? await this.tables(() =>
           this.runRepo.find({ where: { propertyId: In(properties.map((p) => p.id)) }, order: { runAt: 'DESC' }, take: JOURNAL_SHOWN }),
@@ -478,10 +495,15 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
         this.logger.error(`price lowering: settings unreadable (migration 1779500000000 not run?): ${String(e)}`);
         return;
       }
-      for (const row of owners) await this.runOwner(row.ownerId, now);
+      const ownerIds = new Set(owners.map((r) => r.ownerId));
+      // Really sending: «Автоцены» stand aside for everyone, so owners without lowering settings are run too
+      // (switched off) — their «Автоцены» nights are taken over and sent back at the standard price.
+      if (!this.dryRun) for (const id of await this.autoPriceOwners(now)) ownerIds.add(id);
+      for (const id of ownerIds) await this.runOwner(id, now);
       const day = now.toISOString().slice(0, 10);
       if (this.lastCleanupDay !== day) {
         this.lastCleanupDay = day;
+        for (const k of [...this.failures.keys()]) if (k.slice(-10) < addDays(day, -1)) this.failures.delete(k);
         await this.runRepo.delete({ runAt: LessThan(new Date(now.getTime() - JOURNAL_DAYS * 86_400_000)) });
         // Nights long past keep nothing to say.
         await this.pricesRepo.delete({ date: LessThan(addDays(day, -2)) });
@@ -510,11 +532,15 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
   /**
    * One property: plan, send to Booking, store what Booking took, tell Airbnb, write the journal.
    *
-   * Normally only nights whose percent changed go out. Once per local day (and on the first run after a start - a
-   * change of the env restarts the service) every night that carries a percent, plus the nights «Автоцены» left an
-   * adjustment on, is sent as well: the run compares with Booking and writes only the difference, so prices left
-   * behind by a manual send, by «Автоцены» or by a failed run are made good. Nights Booking does not take (or reads
-   * back differently) are not stored and go again; after FAIL_LIMIT failures in a row - once a day.
+   * Normally only nights whose percent changed go out. A full check - every night that carries a percent, plus the
+   * nights «Автоцены» left an adjustment on - runs once a day at RECONCILE_HOUR local time, and at once whenever
+   * «Автоцены» nights are waiting to be taken over: the run compares with Booking and writes only the difference, so
+   * prices undone by a manual send or a failed run are made good.
+   *
+   * A night Booking refused or read back differently is not stored and goes again; after FAIL_LIMIT such answers in
+   * a row - once a day. A run that failed as a whole (Zodomus down, a throw, a stopped job) counts against the
+   * property, not its nights: it pauses 1 h, 2 h, then PAUSE_MAX_MS. Nights going back to the standard
+   * never wait.
    */
   async runOne(property: PropertyEntity, saved: LoweringSettingsView, now: Date = new Date()): Promise<void> {
     const block = this.blockOf(property);
@@ -523,6 +549,9 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
       const left = await this.pricesRepo.count({ where: { propertyId: property.id } });
       if (left === 0) return;
     }
+    const nowMs = now.getTime();
+    const paused = this.paused.get(property.id);
+    if (!this.dryRun && !block && paused && paused.until > nowMs) return;
     const { row, set, clear, current, wanted } = await this.compute(property, saved, undefined, now);
     const dryRun = this.dryRun;
     const planKey = planKeyOf(wanted);
@@ -550,28 +579,29 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     }
 
     const today = row.at.day;
-    const full = this.reconciledDay.get(property.id) !== today;
+    const extra = await this.autoPriceLeftovers(property.id, today);
+    const full = (row.at.hour === RECONCILE_HOUR && this.reconciledDay.get(property.id) !== today) || extra.length > 0;
     const next = new Map(current);
     for (const d of clear) next.delete(d);
     for (const [d, p] of set) next.set(d, p);
     const touched = [...new Set([...set.keys(), ...clear])].sort();
-    const changedB = new Set(touched.filter((d) => (current.get(d)?.b ?? 0) !== (next.get(d)?.b ?? 0)));
-    const extra = full ? await this.autoPriceLeftovers(property.id, today) : [];
+    const bOf = (m: ReadonlyMap<string, { b: number; a: number }>, d: string) => m.get(d)?.b ?? 0;
+    const aOf = (m: ReadonlyMap<string, { b: number; a: number }>, d: string) => m.get(d)?.a ?? 0;
+    const changedB = new Set(touched.filter((d) => bOf(current, d) !== bOf(next, d)));
     const candidates = full
       ? [...new Set([...changedB, ...[...next].filter(([, p]) => p.b !== 0).map(([d]) => d), ...extra])].filter((d) => d >= today)
       : [...changedB];
-    // A night that keeps failing waits (it is neither sent nor stored until then).
-    const nowMs = now.getTime();
-    const waiting = new Set(candidates.filter((d) => (this.failures.get(`${property.id}|${d}`)?.next ?? 0) > nowMs));
+    // A night that keeps being refused waits — unless it goes back to the standard.
+    const waiting = new Set(
+      candidates.filter((d) => bOf(next, d) !== 0 && (this.failures.get(`${property.id}|${d}`)?.next ?? 0) > nowMs),
+    );
     const bookingDates = candidates.filter((d) => !waiting.has(d)).sort();
     if (!full && set.size === 0 && clear.length === 0) return;
-    if (bookingDates.length === 0 && set.size === 0 && clear.length === 0) {
-      this.reconciledDay.set(property.id, today);
-      return;
-    }
 
     const failed = new Set<string>();
     let reached = true;
+    let whole = false;
+    const onBooking = new Set<string>();
     try {
       if (bookingDates.length) {
         const auto = new Map([...next].filter(([, p]) => p.b !== 0).map(([d, p]) => [d, p.b]));
@@ -579,18 +609,22 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
         const want = new Set(bookingDates);
         const res = await this.dates.runPricesAuto(property.id, new Map([...all].filter(([d]) => want.has(d))));
         if (!res) {
+          // Another run of the property is going: nothing stored, nothing counted.
           result.error = 'BUSY';
           reached = false;
         } else {
           result.sent = res.ranges.length;
+          for (const c of res.plan?.changes ?? []) onBooking.add(c.date);
           if (res.job) {
-            for (const f of res.job.failed) for (const d of bookingDates) if (d >= f.dateFrom && d < f.dateToExclusive) failed.add(d);
-            // Read back differently: not taken either.
-            for (const d of res.job.verify?.mismatched ?? []) if (want.has(d)) failed.add(d);
             result.mismatched = res.job.verify?.mismatched.length ?? 0;
             if (res.job.state === 'failed' || res.job.state === 'stopped') {
               result.error = `JOB_${res.job.state.toUpperCase()}`;
+              whole = true;
               for (const d of bookingDates) failed.add(d);
+            } else {
+              for (const f of res.job.failed) for (const d of bookingDates) if (d >= f.dateFrom && d < f.dateToExclusive) failed.add(d);
+              // Read back differently: not taken either.
+              for (const d of res.job.verify?.mismatched ?? []) if (want.has(d)) failed.add(d);
             }
           }
         }
@@ -600,44 +634,69 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       result.error = e instanceof Error ? e.message : String(e);
       reached = false;
+      whole = true;
       this.logger.warn(`price lowering property=${property.id} failed: ${result.error}`);
     }
     result.failed = failed.size;
-    // «Busy» says nothing about the nights: not counted.
-    for (const d of result.error === 'BUSY' ? [] : bookingDates) {
-      const key = `${property.id}|${d}`;
-      if (!reached || failed.has(d)) {
-        const count = (this.failures.get(key)?.count ?? 0) + 1;
-        this.failures.set(key, { count, next: count >= FAIL_LIMIT ? nowMs + 86_400_000 : 0 });
-      } else {
-        this.failures.delete(key);
+
+    if (whole) {
+      const count = (paused?.count ?? 0) + 1;
+      this.paused.set(property.id, { count, until: nowMs + Math.min(PAUSE_MAX_MS, 3_600_000 * 2 ** (count - 1)) });
+    } else if (reached) {
+      this.paused.delete(property.id);
+      // Only a night's own answer counts against it.
+      for (const d of bookingDates) {
+        const key = `${property.id}|${d}`;
+        if (failed.has(d)) {
+          const count = (this.failures.get(key)?.count ?? 0) + 1;
+          this.failures.set(key, { count, next: count >= FAIL_LIMIT ? nowMs + 86_400_000 : 0 });
+        } else {
+          this.failures.delete(key);
+        }
       }
     }
 
-    if (reached) {
-      // Not taken or still waiting: the stored percent stays as it was, so the next run sends the night again.
-      const keep = (d: string) => !failed.has(d) && !(waiting.has(d) && changedB.has(d));
-      const setOk = new Map([...set].filter(([d]) => keep(d)));
-      const clearOk = clear.filter((d) => keep(d));
+    let stored = 0;
+    if (reached && !whole) {
+      // Refused: the stored percent stays as it was, so a later run sends the night again. Waiting: the Airbnb part
+      // goes on, the Booking part stays as it is on Booking.
+      const setOk = new Map<string, { b: number; a: number }>();
+      const clearOk: string[] = [];
+      for (const d of touched) {
+        if (failed.has(d)) continue;
+        const p = waiting.has(d) && changedB.has(d) ? { b: bOf(current, d), a: aOf(next, d) } : next.get(d);
+        if (!p || (p.b === 0 && p.a === 0)) {
+          if (current.has(d)) clearOk.push(d);
+        } else if (bOf(current, d) !== p.b || aOf(current, d) !== p.a) {
+          setOk.set(d, p);
+        }
+      }
+      stored = setOk.size + clearOk.length;
       try {
         await this.store(property.id, setOk, clearOk);
         if (full) {
-          // Failed nights are not stored: the next runs send them on their own, not the whole check again.
           this.reconciledDay.set(property.id, today);
           const takenOver = extra.filter((d) => !failed.has(d) && !waiting.has(d));
           if (takenOver.length) await this.autoRepo.delete({ propertyId: property.id, date: In(takenOver) });
         }
-        const airbnbDates = full
-          ? [...new Set([...next.keys(), ...touched])].filter((d) => d >= today).sort()
-          : [...setOk.keys(), ...clearOk].filter((d) => (current.get(d)?.a ?? 0) !== (next.get(d)?.a ?? 0)).sort();
+        // Airbnb: nights whose Airbnb percent changed, and nights Booking had to be corrected on (Airbnb was likely
+        // off the same way). A full check that found nothing to correct asks Airbnb nothing.
+        const airbnbDates = [
+          ...new Set([
+            ...[...setOk.keys(), ...clearOk].filter((d) => aOf(current, d) !== (setOk.get(d)?.a ?? 0)),
+            ...[...onBooking].filter((d) => !failed.has(d)),
+          ]),
+        ]
+          .filter((d) => d >= today)
+          .sort();
         if (airbnbDates.length) this.airbnbChanged(property.id, airbnbDates[0]!, airbnbDates[airbnbDates.length - 1]!);
       } catch (e) {
         result.error = e instanceof Error ? e.message : String(e);
         this.logger.warn(`price lowering property=${property.id}: not stored — ${result.error}`);
       }
     }
-    // The daily check that found nothing to change says nothing.
-    if (set.size === 0 && clear.length === 0 && failed.size === 0 && !result.error) return;
+    // Quiet when nothing was stored and nothing went wrong (a full check with nothing to correct, nights waiting).
+    if (stored === 0 && failed.size === 0 && !result.error) return;
     await this.journal(
       property.id,
       false,
@@ -646,6 +705,25 @@ export class PricingLoweringService implements OnModuleInit, OnModuleDestroy {
       clear,
       result,
     );
+  }
+
+  /** Owners of properties that still carry «Автоцены» adjustments. */
+  private async autoPriceOwners(now: Date): Promise<string[]> {
+    try {
+      const rows = await this.autoRepo
+        .createQueryBuilder('a')
+        .select('DISTINCT a.propertyId', 'propertyId')
+        .where('a.date >= :d', { d: addDays(now.toISOString().slice(0, 10), -1) })
+        .getRawMany<{ propertyId: string }>();
+      const out = new Set<string>();
+      for (const r of rows) {
+        const owner = await this.propertyService.getOwnerIdByPropertyId(r.propertyId);
+        if (owner) out.add(owner);
+      }
+      return [...out];
+    } catch {
+      return [];
+    }
   }
 
   /** Nights «Автоцены» left an adjustment on (it stands aside while this sends): taken over and sent at our price. */
