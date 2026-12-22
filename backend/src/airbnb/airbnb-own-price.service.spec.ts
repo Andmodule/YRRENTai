@@ -89,3 +89,59 @@ describe('AirbnbOwnPriceService — «Скидка»', () => {
   });
 });
 
+
+describe('AirbnbOwnPriceService — «Снижение цены»', () => {
+  const LIVE = {
+    ZODOMUS_AIRBNB_PRICE_FROM_BASE: true,
+    ZODOMUS_ENABLED: true,
+    ZODOMUS_PROMOTIONS_ENABLED: true,
+    ZODOMUS_PROMOTIONS_GUEST_PRICE_ENABLED: true,
+    ZODOMUS_PROMOTIONS_BASE_PRICE_ENABLED: true,
+    ZODOMUS_PROMOTIONS_LOWERING_ENABLED: true,
+    ZODOMUS_PROMOTIONS_LOWERING_DRY_RUN: false,
+    ZODOMUS_PROMOTIONS_DRY_RUN: false,
+  };
+  const lowering = () => ({
+    find: jest.fn(async () => [
+      { date: '2027-02-01', pctBooking: -30, pctAirbnb: -20 },
+      { date: '2027-02-02', pctBooking: -10, pctAirbnb: -10 },
+    ]),
+  });
+  function make(env: Record<string, unknown>, low?: { find: jest.Mock }) {
+    const config = { get: jest.fn((k: string) => env[k]) };
+    const base = { find: jest.fn(async () => [{ date: '2027-02-01', priceMinor: 40000 }, { date: '2027-02-02', priceMinor: 40000 }]) };
+    const typed = { find: jest.fn(async () => [{ date: '2027-02-02', priceMinor: 29000, channel: 'airbnb' }]) };
+    const channels = { findOne: jest.fn(async () => ({ markupPct: -30 })) };
+    return new AirbnbOwnPriceService(config as never, base as never, channels as never, typed as never, undefined, low as never);
+  }
+
+  it('live: the Airbnb percent on the base, then the markup; a typed price keeps its own', async () => {
+    // 400 −20 % = 320 → −30 % = 224; the 2nd night typed 290
+    expect(await make(LIVE, lowering()).prices(PID, '2027-02-01', '2027-02-03', null)).toEqual(new Map([['2027-02-01', 224], ['2027-02-02', 290]]));
+  });
+
+  it('never below the minimum', async () => {
+    expect((await make(LIVE, lowering()).prices(PID, '2027-02-01', '2027-02-02', 250))!.get('2027-02-01')).toBe(250);
+  });
+
+  it('a dry run (either, also missing = on) or any switch off: not read', async () => {
+    const offs: Array<Record<string, unknown>> = [
+      { ZODOMUS_PROMOTIONS_LOWERING_DRY_RUN: true },
+      { ZODOMUS_PROMOTIONS_LOWERING_DRY_RUN: undefined },
+      { ZODOMUS_PROMOTIONS_DRY_RUN: undefined },
+      { ZODOMUS_PROMOTIONS_DRY_RUN: 'true' },
+      { ZODOMUS_PROMOTIONS_LOWERING_ENABLED: false },
+      { ZODOMUS_PROMOTIONS_BASE_PRICE_ENABLED: false },
+    ];
+    for (const off of offs) {
+      const low = lowering();
+      expect((await make({ ...LIVE, ...off }, low).prices(PID, '2027-02-01', '2027-02-02', null))!.get('2027-02-01')).toBe(280);
+      expect(low.find).not.toHaveBeenCalled();
+    }
+  });
+
+  it('table unreadable: sent without the lowering, no throw', async () => {
+    const low = { find: jest.fn(async () => { throw new Error('relation does not exist'); }) };
+    expect((await make(LIVE, low).prices(PID, '2027-02-01', '2027-02-02', null))!.get('2027-02-01')).toBe(280);
+  });
+});

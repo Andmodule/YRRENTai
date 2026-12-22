@@ -32,6 +32,13 @@ import { PropertyPriceDiscountEntity } from './entities/property-price-discount.
 import { PropertyChannelPricingEntity } from './entities/property-channel-pricing.entity';
 import { PricingAutoPriceController } from './pricing-autoprice.controller';
 import { PricingAutoPriceService } from './pricing-autoprice.service';
+import { PricingLoweringController } from './pricing-lowering.controller';
+import { PricingLoweringService } from './pricing-lowering.service';
+import {
+  PricingLoweringRunEntity,
+  PricingLoweringSettingsEntity,
+  PropertyLoweringPriceEntity,
+} from './entities/pricing-lowering.entity';
 import {
   PricingAutoPriceRunEntity,
   PricingAutoPriceSettingsEntity,
@@ -61,6 +68,9 @@ import { CalendarDatesModule } from '../calendar-dates/calendar-dates.module';
       PricingAutoPriceSettingsEntity,
       PropertyAutoPriceEntity,
       PricingAutoPriceRunEntity,
+      PricingLoweringSettingsEntity,
+      PropertyLoweringPriceEntity,
+      PricingLoweringRunEntity,
       // read-only here: booked nights for «Заполненность»
       BookingEntity,
     ]),
@@ -77,6 +87,7 @@ import { CalendarDatesModule } from '../calendar-dates/calendar-dates.module';
     PricingGuestPriceController,
     PricingBasePriceController,
     PricingAutoPriceController,
+    PricingLoweringController,
   ],
   providers: [
     PricingConfig,
@@ -89,6 +100,7 @@ import { CalendarDatesModule } from '../calendar-dates/calendar-dates.module';
     PricingGuestPriceService,
     PricingBasePriceService,
     PricingAutoPriceService,
+    PricingLoweringService,
   ],
 })
 export class PricingModule {}

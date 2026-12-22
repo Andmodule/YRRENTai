@@ -7,6 +7,7 @@ import { PropertyChannelListingEntity } from '../property/entities/property-chan
 import { OtaPlatformEntity } from '../property/entities/ota-platform.entity';
 import { PricePromotionEntity } from '../pricing/entities/price-promotion.entity';
 import { PropertyBasePriceEntity } from '../pricing/entities/property-base-price.entity';
+import { PropertyLoweringPriceEntity } from '../pricing/entities/pricing-lowering.entity';
 import { PropertyPriceDiscountEntity } from '../pricing/entities/property-price-discount.entity';
 import { PropertyChannelPricingEntity } from '../pricing/entities/property-channel-pricing.entity';
 import { PropertyChannelNightPriceEntity } from '../pricing/entities/property-channel-night-price.entity';
@@ -38,6 +39,7 @@ import { AirbnbDiscountsController } from './airbnb-discounts.controller';
       PropertyChannelProfileEntity,
       PropertyAirbnbDealsEntity,
       PropertyAirbnbDiscountReadEntity,
+      PropertyLoweringPriceEntity,
     ]),
     ZodomusModule,
     CalendarDatesModule,

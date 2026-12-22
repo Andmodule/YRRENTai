@@ -4,8 +4,12 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { AIRBNB_OWN_PRICES_CHANGED, type AirbnbOwnPricesChanged } from '../airbnb/airbnb-own-price.service';
+import { PropertyLoweringPriceEntity } from './entities/pricing-lowering.entity';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, LessThan, MoreThanOrEqual, QueryFailedError, Repository } from 'typeorm';
 import type { JwtPayload } from '../common/decorators/current-user.decorator';
@@ -139,7 +143,24 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
     private readonly runRepo: Repository<PricingAutoPriceRunEntity>,
     @InjectRepository(BookingEntity)
     private readonly bookingRepo: Repository<BookingEntity>,
+    @Optional()
+    @InjectRepository(PropertyLoweringPriceEntity)
+    private readonly loweringRepo?: Repository<PropertyLoweringPriceEntity>,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
+
+  /**
+   * Nights «Снижение цены» left a percent on while it was sending (it is not now): their lowered prices may still be on
+   * Booking and Airbnb. The rule takes them over - sends them at its own price - and then removes them.
+   */
+  private async loweringLeftovers(propertyId: string, today: string): Promise<string[]> {
+    if (!this.loweringRepo || this.cfg.loweringLive) return [];
+    try {
+      return (await this.loweringRepo.find({ where: { propertyId, date: MoreThanOrEqual(today) } })).map((r) => r.date);
+    } catch {
+      return [];
+    }
+  }
 
   onModuleInit(): void {
     if (!this.cfg.flags.autoPrice) return;
@@ -452,8 +473,11 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
    * A switched-off rule or a property that left the pilot still runs once to take its adjustments off.
    */
   async runOne(property: PropertyEntity, settings: Settings): Promise<void> {
+    // «Снижение цены» really sends and its percents stand in for these: nothing to send, the stored ones rest.
+    if (this.cfg.loweringLive) return;
     const { row, set, current } = await this.compute(property, settings);
-    const touches = set.size > 0 || row.cleared.length > 0;
+    const leftovers = row.block == null && !this.dryRun ? await this.loweringLeftovers(property.id, todayInTz(property.timezone)) : [];
+    const touches = set.size > 0 || row.cleared.length > 0 || leftovers.length > 0;
     // Nothing to do and nothing to say: no journal row for properties the rule does not concern.
     if (!row.window && !touches) return;
     const dryRun = this.dryRun;
@@ -467,8 +491,10 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
         for (const [d, pct] of set) next.set(d, pct);
         // Every night that carries an adjustment plus the cleared ones, every day: the run compares with what
         // Booking has and sends only the difference, so a send that failed yesterday is made good today.
-        const dates = [...new Set([...next.keys(), ...row.cleared])].sort();
+        const dates = [...new Set([...next.keys(), ...row.cleared, ...leftovers])].sort();
         let reached = true;
+        /** Left-behind lowering nights Booking did not take (refused, read back differently, job failed). */
+        const notTaken = new Set<string>();
         if (dates.length) {
           const all = await this.basePrice.bookingTargets(property.id, dates[0]!, dates[dates.length - 1]!, next);
           const wanted = new Set(dates);
@@ -487,6 +513,11 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
               );
               result.mismatched = res.job.verify?.mismatched.length ?? 0;
               if (res.job.state === 'failed' || res.job.state === 'stopped') result.error = `JOB_${res.job.state.toUpperCase()}`;
+              for (const d of leftovers) {
+                if (result.error || res.job.failed.some((f) => d >= f.dateFrom && d < f.dateToExclusive) || res.job.verify?.mismatched.includes(d)) {
+                  notTaken.add(d);
+                }
+              }
             }
           }
         } else {
@@ -495,6 +526,13 @@ export class PricingAutoPriceService implements OnModuleInit, OnModuleDestroy {
         // A run that reached Booking is stored even when some nights failed: the calendar marks them «not sent»
         // and tomorrow's run sends them again.
         if (reached && touches) await this.store(property.id, set, row.cleared);
+        if (reached && leftovers.length) {
+          // Taken night by night; Airbnb no longer counts the lowering (it is not sending), so it is told in any case.
+          const taken = leftovers.filter((d) => !notTaken.has(d));
+          if (taken.length) await this.loweringRepo!.delete({ propertyId: property.id, date: In(taken) });
+          const e: AirbnbOwnPricesChanged = { propertyId: property.id, from: leftovers[0]!, to: leftovers[leftovers.length - 1]! };
+          this.events?.emit(AIRBNB_OWN_PRICES_CHANGED, e);
+        }
       } catch (e) {
         result.error = e instanceof Error ? e.message : String(e);
         this.logger.warn(`auto prices property=${property.id} failed: ${result.error}`);
