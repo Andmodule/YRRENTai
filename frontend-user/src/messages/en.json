@@ -2499,7 +2499,7 @@
     "lowering": {
       "disabledTitle": "Price lowering is off",
       "disabledText": "Switched on on the server (ZODOMUS_PROMOTIONS_LOWERING_ENABLED).",
-      "intro": "The price of a free night goes down by itself as the arrival gets close, when the property sells slower than planned and on one- or two-night gaps between bookings. When it sells faster than planned, the price can go up. Checked every hour. Never below the minimum price or past the largest discount.",
+      "intro": "The price of a free night goes down by itself as the arrival gets close, when the property sells slower than planned and on one- or two-night gaps between bookings. When it sells faster than planned, the price can go up. Checked every 30 minutes. Never below the minimum price or past the largest discount.",
       "mode": {
         "dry": "Preview only: the block is not switched on, no prices are sent. You see what would be done and why.",
         "live": "On: every 30 minutes changed prices of free nights go to Booking and Airbnb.",
@@ -2683,18 +2683,18 @@
         "wouldClear": "{count, plural, one {# night would go back} other {# nights would go back}}",
         "nothing": "no change",
         "sent": "{count, plural, one {# request to Booking} other {# requests to Booking}}",
-        "failed": "Booking did not take {count}: again in an hour",
+        "failed": "Booking did not take {count}: again next time (after 3 refusals - once a day)",
         "mismatched": "mismatched on check: {count}",
         "held": "Not taken by Booking yet (the Airbnb price went): {count}",
         "show": "Nights",
         "hide": "Hide",
         "backToStandard": "standard price",
         "error": {
-          "BUSY": "The property is busy with another send, again in an hour.",
+          "BUSY": "The property is busy with another send, again in 30 minutes.",
           "NOT_IN_PILOT": "Left the pilot: the lowering was taken off in RentAI only.",
           "NOT_ON_BOOKING": "Not connected to Booking.",
           "DATES_OFF": "Sending to Booking is off.",
-          "JOB_FAILED": "The send to Booking failed, again in an hour.",
+          "JOB_FAILED": "The send to Booking failed, again later.",
           "JOB_STOPPED": "The send to Booking was stopped."
         }
       }
