@@ -228,6 +228,9 @@ export class PricingGuestPriceService {
     try {
       return await work();
     } catch (e) {
+      if (e instanceof QueryFailedError && (e as { driverError?: { code?: string } }).driverError?.code === '42703') {
+        throw new ServiceUnavailableException('Нет новых столбцов скидок: запустите SQL миграции 1779400000000-airbnb-stay-discounts (doc/zodomus/DISCOUNTS.md)');
+      }
       if (e instanceof QueryFailedError && (e as { driverError?: { code?: string } }).driverError?.code === '42P01') {
         throw new ServiceUnavailableException(
           'Таблицы цены для гостя не созданы: запустите миграцию 1778600000000-pricing-guest-price',

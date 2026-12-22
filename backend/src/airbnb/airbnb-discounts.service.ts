@@ -281,6 +281,9 @@ export class AirbnbDiscountsService implements OnModuleInit, OnModuleDestroy {
     try {
       return await work();
     } catch (e) {
+      if (e instanceof QueryFailedError && (e as { driverError?: { code?: string } }).driverError?.code === '42703') {
+        throw new ServiceUnavailableException('Нет новых столбцов скидок: запустите SQL миграции 1779400000000-airbnb-stay-discounts (doc/zodomus/DISCOUNTS.md)');
+      }
       if (isMissingTable(e)) {
         throw new ServiceUnavailableException(
           'Таблица прочитанных скидок не создана: запустите миграцию 1779300000000-airbnb-discount-reads',

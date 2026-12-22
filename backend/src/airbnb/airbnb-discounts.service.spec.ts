@@ -240,6 +240,12 @@ describe('AirbnbDiscountsService', () => {
     expect(s.client.get).toHaveBeenCalledTimes(4);
   });
 
+  it('columns of 1779400000000 missing: the button names that SQL', async () => {
+    const s = setup();
+    s.reads.findOne.mockRejectedValue(new QueryFailedError('q', [], Object.assign(new Error('no column'), { code: '42703' }) as never));
+    await expect(s.svc.readNow(USER, PARK)).rejects.toThrow('1779400000000');
+  });
+
   it('migration not run: the button says so, the timer stops quietly', async () => {
     const s = setup();
     const missing = new QueryFailedError('q', [], Object.assign(new Error('no table'), { code: '42P01' }) as never);
