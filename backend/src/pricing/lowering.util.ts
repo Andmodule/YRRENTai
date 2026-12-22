@@ -60,6 +60,8 @@ export const HORIZON_MIN = 14;
 export const HORIZON_MAX = 180;
 export const MAX_DISCOUNT_MAX = 70;
 export const MAX_RAISE_MAX = 50;
+/** The smooth slide moves in steps of this many percent. */
+export const SMOOTH_STEP = 5;
 
 /**
  * The manager's ladder (2026-12-09): not let 3 days before −10 %, the day before −5 %, on the arrival day at 08:00,
@@ -187,7 +189,8 @@ export type LocalNow = { day: string; hour: number };
 
 /**
  * Lead-time discount (≥ 0) of a night `daysTo` days ahead at the local `hour`, and which steps made it.
- * Ladder steps add up; the smooth slide is linear by the hour, from `startDays` before the check-in hour.
+ * Ladder steps add up; the smooth slide grows with the hours left, in steps of SMOOTH_STEP %, from `startDays` before the
+ * check-in hour to `maxPct` at it.
  */
 export function leadDiscount(
   lead: LoweringSettings['lead'],
@@ -201,7 +204,9 @@ export function leadDiscount(
     const left = daysTo * 24 + checkInHour - hour;
     if (left >= span) return { pct: 0, steps: [] };
     if (left <= 0) return { pct: lead.smooth.maxPct, steps: [] };
-    return { pct: Math.round((lead.smooth.maxPct * (span - left)) / span), steps: [] };
+    // Whole steps of SMOOTH_STEP %: a night's price moves a few times, not every hour (fewer Booking requests).
+    const raw = (lead.smooth.maxPct * (span - left)) / span;
+    return { pct: Math.min(lead.smooth.maxPct, Math.floor(raw / SMOOTH_STEP) * SMOOTH_STEP), steps: [] };
   }
   const steps = sortLadder(lead.ladder).filter((s) => (s.kind === 'days' ? daysTo <= s.days : daysTo === 0 && hour >= s.hour));
   return { pct: steps.reduce((sum, s) => sum + s.pct, 0), steps };
@@ -266,6 +271,9 @@ export type LoweringNightInput = {
   base: number | null;
   typedBooking: boolean;
   typedAirbnb: boolean;
+  /** «Скидка» on the night (positive percent, applied after us): counted inside the largest discount. */
+  offBooking?: number;
+  offAirbnb?: number;
 };
 
 export type LoweringReason =
@@ -275,7 +283,9 @@ export type LoweringReason =
   | { kind: 'pacing'; pct: number; fromDay: number; toDay: number; soldPct: number; targetPct: number }
   | { kind: 'month'; pct: number; month: string; unsoldPct: number }
   | { kind: 'cap'; pct: number }
-  | { kind: 'airbnb_deal'; pct: number };
+  | { kind: 'airbnb_deal'; pct: number }
+  /** «Скидка» of the night on that channel: our lowering made smaller so the two stay within the limit. */
+  | { kind: 'discount'; pct: number; channel: 'booking' | 'airbnb' };
 
 export type LoweringNightStatus = 'changed' | 'minimum' | 'booked' | 'typed' | 'no_base' | 'none' | 'past';
 
@@ -423,15 +433,22 @@ export function planLowering(p: LoweringPlanInput): { nights: LoweringNight[]; o
     let total = Math.max(-limits.maxDiscountPct, Math.min(limits.maxRaisePct, raw));
     if (total !== raw) reasons.push({ kind: 'cap', pct: total });
     total = total || 0;
-    // Airbnb takes its own deal off what RentAI sends: together they stay within the largest discount.
+    // What else comes off after us - «Скидка» (both channels) and Airbnb's own deals - shares the largest discount:
+    // our part shrinks so the sum stays within it. A raise is left as it is.
     const deal = limits.countAirbnbDeals ? airbnbDealPct(p.airbnbDeals, daysTo) : 0;
-    let totalAirbnb = total;
-    if (deal > 0 && total < 0) {
-      const allowed = Math.max(0, limits.maxDiscountPct - deal);
-      if (-total > allowed) {
-        totalAirbnb = -allowed || 0;
-        reasons.push({ kind: 'airbnb_deal', pct: deal });
-      }
+    const within = (other: number): number => {
+      if (!(other > 0) || total >= 0) return total;
+      const allowed = Math.max(0, limits.maxDiscountPct - other);
+      return -total > allowed ? -allowed || 0 : total;
+    };
+    const offB = n.offBooking ?? 0;
+    const offA = n.offAirbnb ?? 0;
+    const totalBooking = within(offB);
+    const totalAirbnb = within(offA + deal);
+    if (totalBooking !== total) reasons.push({ kind: 'discount', pct: offB, channel: 'booking' });
+    if (totalAirbnb !== total) {
+      if (offA > 0) reasons.push({ kind: 'discount', pct: offA, channel: 'airbnb' });
+      if (deal > 0) reasons.push({ kind: 'airbnb_deal', pct: deal });
     }
     const price = (pct: number, markup: number | null | undefined, typed: boolean, before: number) => {
       if (typed || !pct) return { pct: 0, after: before, min: false };
@@ -440,7 +457,7 @@ export function planLowering(p: LoweringPlanInput): { nights: LoweringNight[]; o
       if (pct < 0 && after > before) return { pct: 0, after: before, min: false };
       return { pct, after, min: after !== channelPriceFromBase(adjustBase(base, pct), markup) };
     };
-    const b = price(total, p.markupBooking, n.typedBooking, bookingBefore!);
+    const b = price(totalBooking, p.markupBooking, n.typedBooking, bookingBefore!);
     const a = price(totalAirbnb, p.markupAirbnb, n.typedAirbnb, airbnbBefore!);
     const typedBoth = n.typedBooking && n.typedAirbnb;
     out.push({
@@ -476,10 +493,14 @@ export function wantedOf(nights: readonly LoweringNight[]): Map<string, { b: num
   return new Map(nights.filter((n) => n.pctBooking || n.pctAirbnb).map((n) => [n.date, { b: n.pctBooking, a: n.pctAirbnb }]));
 }
 
-/** Settings as stored (unknown or missing parts → the defaults), so an older row never breaks the page. */
-export function normalizeLowering(raw: unknown): LoweringSettings {
+/**
+ * Settings as stored: missing parts → the defaults (an older row keeps working). A row that no longer passes the
+ * check → null: the caller treats the lowering as switched off instead of running someone else's numbers.
+ */
+export function normalizeLowering(raw: unknown): LoweringSettings | null {
   const d = DEFAULT_LOWERING_SETTINGS;
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<LoweringSettings>;
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<LoweringSettings>;
   const s: LoweringSettings = {
     lead: { ...d.lead, ...(r.lead ?? {}), smooth: { ...d.lead.smooth, ...(r.lead?.smooth ?? {}) } },
     occupancy: {
@@ -491,5 +512,5 @@ export function normalizeLowering(raw: unknown): LoweringSettings {
     gap: { ...d.gap, ...(r.gap ?? {}) },
     limits: { ...d.limits, ...(r.limits ?? {}) },
   };
-  return loweringProblem(s) ? d : { ...s, lead: { ...s.lead, ladder: sortLadder(s.lead.ladder) } };
+  return loweringProblem(s) ? null : { ...s, lead: { ...s.lead, ladder: sortLadder(s.lead.ladder) } };
 }

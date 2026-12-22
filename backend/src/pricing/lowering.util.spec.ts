@@ -152,12 +152,15 @@ describe('lowering.util', () => {
       [20, 12, 0],
       [14, 15, 0],
       [14, 14, 0], // 337 h left: not yet
-      [7, 15, 13], // half way: 12.5 → 13
-      [1, 15, 23],
-      [0, 3, 24],
+      [7, 15, 10], // half way: 12.5 → steps of 5 → 10
+      [1, 15, 20], // 23.2 → 20
+      [0, 3, 20], // 24.1 → 20
       [0, 15, 25],
       [0, 22, 25],
     ])('%i days ahead at %i:00 → −%i %', (days, hour, pct) => expect(leadDiscount(lead, days, hour, 15).pct).toBe(pct));
+    it('only whole steps of 5 %', () => {
+      for (let d = 0; d <= 14; d++) for (let h = 0; h < 24; h++) expect(leadDiscount(lead, d, h, 15).pct % 5).toBe(0);
+    });
     it('grows every hour', () => {
       const a = leadDiscount(lead, 2, 9, 15).pct;
       const b = leadDiscount(lead, 2, 15, 15).pct;
@@ -404,6 +407,36 @@ describe('lowering.util', () => {
       expect(night(r, '2027-03-10')).toMatchObject({ pctBooking: -30, pctAirbnb: 0, status: 'changed' });
     });
 
+    it('«Скидка» on Booking counts inside the limit: −30 limit, «Скидка» 10 → we lower Booking by 20 only', () => {
+      const n = nightsMap('2027-03-09', 80, [], { '2027-03-10': { offBooking: 10 } });
+      const r = planLowering({ ...base, now, settings: leadOnly(), nights: n });
+      const x = night(r, '2027-03-10');
+      expect(x).toMatchObject({ pctBooking: -20, pctAirbnb: -30 });
+      expect(x.reasons).toContainEqual({ kind: 'discount', pct: 10, channel: 'booking' });
+    });
+
+    it('on Airbnb «Скидка» and the Airbnb deal add up inside the limit', () => {
+      const deals = { lastMinutePct: 10, lastMinuteDays: 5, earlyBirdPct: null, earlyBirdMonths: null };
+      const n = nightsMap('2027-03-09', 80, [], { '2027-03-10': { offAirbnb: 5 } });
+      const r = planLowering({ ...base, airbnbDeals: deals, now, settings: leadOnly(), nights: n });
+      const x = night(r, '2027-03-10');
+      expect(x.pctAirbnb).toBe(-15);
+      expect(x.reasons.map((y) => y.kind)).toEqual(['ladder', 'discount', 'airbnb_deal']);
+    });
+
+    it('a «Скидка» within what is left changes nothing', () => {
+      const n = nightsMap('2027-03-09', 80, [], { '2027-03-13': { offBooking: 10 } });
+      const r = planLowering({ ...base, now, settings: leadOnly(), nights: n });
+      expect(night(r, '2027-03-13')).toMatchObject({ pctBooking: -10 });
+      expect(night(r, '2027-03-13').reasons.map((y) => y.kind)).toEqual(['ladder']);
+    });
+
+    it('a «Скидка» as large as the limit: no lowering on that channel', () => {
+      const n = nightsMap('2027-03-09', 80, [], { '2027-03-10': { offBooking: 40 } });
+      const r = planLowering({ ...base, now, settings: leadOnly(), nights: n });
+      expect(night(r, '2027-03-10')).toMatchObject({ pctBooking: 0, pctAirbnb: -30, status: 'changed' });
+    });
+
     it('deals not counted when switched off', () => {
       const deals = { lastMinutePct: 10, lastMinuteDays: 5, earlyBirdPct: null, earlyBirdMonths: null };
       const r = planLowering({ ...base, airbnbDeals: deals, now, settings: leadOnly((s) => (s.limits.countAirbnbDeals = false)), nights: nightsMap('2027-03-09', 80) });
@@ -465,21 +498,21 @@ describe('lowering.util', () => {
   });
 
   describe('normalizeLowering', () => {
-    it('garbage → the defaults', () => {
-      expect(normalizeLowering(null)).toEqual(D);
-      expect(normalizeLowering('x')).toEqual(D);
+    it('garbage → null (treated as off)', () => {
+      expect(normalizeLowering(null)).toBeNull();
+      expect(normalizeLowering('x')).toBeNull();
     });
     it('a partial row is completed with the defaults', () => {
       const r = normalizeLowering({ limits: { maxDiscountPct: 25 } });
-      expect(r.limits).toEqual({ ...D.limits, maxDiscountPct: 25 });
-      expect(r.lead).toEqual(D.lead);
+      expect(r!.limits).toEqual({ ...D.limits, maxDiscountPct: 25 });
+      expect(r!.lead).toEqual(D.lead);
     });
-    it('an invalid row → the defaults (the page never breaks)', () => {
-      expect(normalizeLowering({ limits: { maxDiscountPct: 500 } })).toEqual(D);
+    it('a row that no longer passes the check → null, never someone else\'s numbers', () => {
+      expect(normalizeLowering({ limits: { maxDiscountPct: 500 } })).toBeNull();
     });
     it('the ladder comes back in order', () => {
       const r = normalizeLowering({ lead: { mode: 'ladder', ladder: [{ kind: 'hour', hour: 8, pct: 5 }, { kind: 'days', days: 2, pct: 5 }] } });
-      expect(r.lead.ladder.map((s) => s.kind)).toEqual(['days', 'hour']);
+      expect(r!.lead.ladder.map((s) => s.kind)).toEqual(['days', 'hour']);
     });
   });
 });

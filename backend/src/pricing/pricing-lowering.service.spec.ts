@@ -55,6 +55,14 @@ function setup(
     busy?: boolean;
     sendThrows?: Error;
     failFirst?: boolean;
+    /** Booking reads the first night back differently. */
+    mismatchFirst?: boolean;
+    /** «Скидка» rows. */
+    spans?: Array<{ dateFrom: string; dateTo: string; pct: number; channels: string[] }>;
+    /** «Автоцены» adjustments left: night → pct. */
+    autoStored?: Record<string, number>;
+    /** The saved settings row as stored (bypasses `settings`). */
+    rawSettings?: unknown;
     properties?: Array<{ id: string; name: string; timezone: string }>;
   } = {},
 ) {
@@ -90,6 +98,7 @@ function setup(
     }),
     bookingMarkup: jest.fn(async () => 0),
     airbnbMarkup: jest.fn(async () => 0),
+    discountSpans: jest.fn(async () => opts.spans ?? []),
     bookingTargets: jest.fn(async (_id: string, from: string, to: string, auto?: ReadonlyMap<string, number>) => {
       const t = new Map<string, number>();
       if (base == null) return t;
@@ -110,7 +119,7 @@ function setup(
           ? {
               state: 'done',
               failed: opts.failFirst ? [{ dateFrom: changes[0]!.date, dateToExclusive: addDays(changes[0]!.date, 1), detail: 'x' }] : [],
-              verify: { checked: changes.length, mismatched: [] },
+              verify: { checked: changes.length, mismatched: opts.mismatchFirst ? [changes[0]!.date] : [] },
             }
           : null,
       };
@@ -130,7 +139,9 @@ function setup(
     transaction: jest.fn(async (work: (m: { getRepository: () => typeof tx }) => Promise<void>) => work({ getRepository: () => tx })),
   };
   let settingsRow: Partial<PricingLoweringSettingsEntity> | null =
-    opts.enabled == null ? null : { ownerId: OWNER_ID, enabled: opts.enabled, settings: opts.settings ?? LEAD_ONLY };
+    opts.enabled == null
+      ? null
+      : { ownerId: OWNER_ID, enabled: opts.enabled, settings: (opts.rawSettings as LoweringSettings | undefined) ?? opts.settings ?? LEAD_ONLY };
   const settingsRepo = {
     findOne: jest.fn(async () => settingsRow),
     find: jest.fn(async () => (settingsRow ? [settingsRow] : [])),
@@ -142,7 +153,9 @@ function setup(
     find: jest.fn(async ({ where }: { where: { propertyId: string } }) =>
       where.propertyId !== PILOT.id ? [] : [...stored].map(([date, p]) => ({ propertyId: PILOT.id, date, pctBooking: p.b, pctAirbnb: p.a })),
     ),
-    count: jest.fn(async ({ where }: { where: { propertyId: string } }) => (where.propertyId === PILOT.id ? stored.size : 0)),
+    count: jest.fn(async ({ where }: { where: { propertyId: string | { _value: string[] } } }) =>
+      where.propertyId === PILOT.id || (typeof where.propertyId === 'object' && where.propertyId._value.includes(PILOT.id)) ? stored.size : 0,
+    ),
     delete: jest.fn(removeDates),
   };
   const runs: Array<Partial<PricingLoweringRunEntity>> = [];
@@ -163,6 +176,11 @@ function setup(
   };
   const bookingRepo = { createQueryBuilder: jest.fn(() => qb) };
   const dealsRepo = { findOne: jest.fn(async () => opts.deals ?? null) };
+  const autoStored = new Map(Object.entries(opts.autoStored ?? {}));
+  const autoRepo = {
+    find: jest.fn(async () => [...autoStored].map(([date, pct]) => ({ propertyId: PILOT.id, date, pct }))),
+    delete: jest.fn(async ({ date }: { date: { _value: string[] } }) => date._value.forEach((d) => autoStored.delete(d))),
+  };
   const events = { emit: jest.fn() };
   const svc = new PricingLoweringService(
     cfg,
@@ -176,9 +194,10 @@ function setup(
     runRepo as unknown as Repository<PricingLoweringRunEntity>,
     bookingRepo as unknown as Repository<BookingEntity>,
     dealsRepo as unknown as Repository<PropertyAirbnbDealsEntity>,
+    autoRepo as never,
     events as never,
   );
-  return { svc, cfg, stored, runs, dates, basePrice, settingsRepo, pricesRepo, runRepo, dealsRepo, events, bookingRepo };
+  return { svc, cfg, stored, runs, dates, basePrice, settingsRepo, pricesRepo, runRepo, dealsRepo, events, bookingRepo, autoStored };
 }
 
 type S = ReturnType<typeof setup>;
@@ -308,6 +327,27 @@ describe('PricingLoweringService — preview of settings not saved', () => {
   });
 });
 
+describe('PricingLoweringService — saved settings that no longer pass', () => {
+  it('treated as off, said on the page, and the stored nights go back to the standard', async () => {
+    const s = setup({ enabled: true, env: LIVE, rawSettings: { ...LEAD_ONLY, limits: { ...LEAD_ONLY.limits, maxDiscountPct: 99 } }, stored: { [TODAY]: { b: -30, a: -30 } } });
+    const o = await s.svc.overview(OWNER);
+    expect(o.saved).toMatchObject({ enabled: false, broken: true });
+    await s.svc.tick(hour(18));
+    expect(s.stored.size).toBe(0);
+  });
+});
+
+describe('PricingLoweringService — leftovers while not sending', () => {
+  it('«Только показывать» with stored nights: the page says how many', async () => {
+    const s = setup({ enabled: true, stored: { [TODAY]: { b: -30, a: -30 }, '2027-03-11': { b: -10, a: -10 } } });
+    expect((await s.svc.overview(OWNER)).leftovers).toBe(2);
+  });
+  it('really sending: none reported', async () => {
+    const s = setup({ enabled: true, env: LIVE, stored: { [TODAY]: { b: -30, a: -30 } } });
+    expect((await s.svc.overview(OWNER)).leftovers).toBe(0);
+  });
+});
+
 describe('PricingLoweringService — settings', () => {
   it('invalid settings: 400, nothing saved', async () => {
     const s = setup({ enabled: null, env: LIVE });
@@ -321,7 +361,7 @@ describe('PricingLoweringService — settings', () => {
     const settings = { ...LEAD_ONLY, lead: { ...LEAD_ONLY.lead, ladder: [...LEAD_ONLY.lead.ladder].reverse() } };
     await s.svc.saveSettings(OWNER, { enabled: true, settings });
     await idle();
-    expect(s.settingsRepo.upsert.mock.calls[0]![0].settings.lead.ladder[0]).toEqual({ kind: 'days', days: 3, pct: 10 });
+    expect((s.settingsRepo.upsert.mock.calls[0] as unknown as [{ settings: LoweringSettings }])[0].settings.lead.ladder[0]).toEqual({ kind: 'days', days: 3, pct: 10 });
     expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
   });
 
@@ -404,16 +444,92 @@ describe('PricingLoweringService — live', () => {
     expect(s.runs).toHaveLength(1);
   });
 
-  it('the next morning: only the nights whose step changed go out', async () => {
+  it('the same day: only the nights whose step changed go out', async () => {
+    const s = setup({ enabled: true, env: LIVE, settings: { ...LEAD_ONLY, lead: { ...LEAD_ONLY.lead, ladder: [...LEAD_ONLY.lead.ladder, { kind: 'hour', hour: 20, pct: 5 }] } } });
+    await s.svc.tick(hour(18));
+    await s.svc.tick(hour(20));
+    // Tonight −30 → −35 would pass the limit (30): unchanged. Nothing else moved.
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
+    const t = setup({ enabled: true, env: LIVE, settings: { ...LEAD_ONLY, limits: { ...LEAD_ONLY.limits, maxDiscountPct: 40 }, lead: { ...LEAD_ONLY.lead, ladder: [...LEAD_ONLY.lead.ladder, { kind: 'hour', hour: 20, pct: 5 }] } } });
+    await t.svc.tick(hour(18));
+    await t.svc.tick(hour(20));
+    expect(sentOf(t, 1)).toEqual([['2027-03-10', 65]]);
+  });
+
+  it('the next morning (a new day): every night with a percent is checked against Booking once', async () => {
     const s = setup({ enabled: true, env: LIVE });
     await s.svc.tick(hour(18));
     await s.svc.tick(hour(8, '2027-03-11'));
-    // 11th: −15 → −20 (08:00); 12th: −10 → −15 (1 day); 14th: new −10 (3 days); 13th unchanged.
+    // 11th −20 (08:00), 12th −15, 13th −10 (unchanged, checked), 14th new −10; Booking writes only the difference.
     expect(sentOf(s, 1)).toEqual([
       ['2027-03-11', 80],
       ['2027-03-12', 85],
+      ['2027-03-13', 90],
       ['2027-03-14', 90],
     ]);
+    // Later that day: nothing changed, nothing sent.
+    await s.svc.tick(hour(9, '2027-03-11'));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(2);
+  });
+
+  it('the first run after a start re-sends stored nights even when nothing changed (a manual send undid them)', async () => {
+    const s = setup({ enabled: true, env: LIVE, stored: { '2027-03-10': { b: -30, a: -30 }, '2027-03-11': { b: -15, a: -15 }, '2027-03-12': { b: -10, a: -10 }, '2027-03-13': { b: -10, a: -10 } } });
+    await s.svc.tick(hour(18));
+    expect(sentOf(s).map(([d]) => d)).toEqual(['2027-03-10', '2027-03-11', '2027-03-12', '2027-03-13']);
+    expect(s.runs).toHaveLength(0); // nothing changed: no journal row
+    expect(s.events.emit).toHaveBeenCalledWith(AIRBNB_OWN_PRICES_CHANGED, { propertyId: PILOT.id, from: '2027-03-10', to: '2027-03-13' });
+  });
+
+  it('takes over nights «Автоцены» left an adjustment on: sent at our price, the adjustment removed', async () => {
+    const s = setup({ enabled: true, env: LIVE, autoStored: { '2027-03-20': -10, '2027-03-11': -5 } });
+    await s.svc.tick(hour(18));
+    expect(sentOf(s)).toEqual([
+      ['2027-03-10', 70],
+      ['2027-03-11', 85],
+      ['2027-03-12', 90],
+      ['2027-03-13', 90],
+      ['2027-03-20', 100],
+    ]);
+    expect(s.autoStored.size).toBe(0);
+  });
+
+  it('a night Booking keeps refusing: three tries, then once a day', async () => {
+    const s = setup({ enabled: true, env: LIVE, failFirst: true });
+    await s.svc.tick(hour(18)); // try 1 (full)
+    await s.svc.tick(hour(19)); // try 2
+    await s.svc.tick(hour(20)); // try 3
+    await s.svc.tick(hour(21)); // waits
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(3);
+    expect(s.stored.has('2027-03-10')).toBe(false);
+  });
+
+  it('«busy» does not count as a failure of the nights', async () => {
+    const s = setup({ enabled: true, env: LIVE, busy: true });
+    for (const h of [18, 19, 20, 21]) await s.svc.tick(hour(h));
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(4);
+  });
+
+  it('a night read back differently is not stored and goes again', async () => {
+    const s = setup({ enabled: true, env: LIVE, mismatchFirst: true });
+    await s.svc.tick(hour(18));
+    expect(s.stored.has('2027-03-10')).toBe(false);
+    expect(s.stored.size).toBe(3);
+    await s.svc.tick(hour(19));
+    expect(sentOf(s, 1).map(([d]) => d)).toEqual(['2027-03-10']);
+  });
+
+  it('«Скидка» on the night is counted inside the limit', async () => {
+    const s = setup({ enabled: true, env: LIVE, spans: [{ dateFrom: TODAY, dateTo: TODAY, pct: 10, channels: ['booking'] }] });
+    await s.svc.tick(hour(18));
+    expect(s.stored.get(TODAY)).toEqual({ b: -20, a: -30 });
+  });
+
+  it('runs every half hour', async () => {
+    const s = setup({ enabled: true });
+    await s.svc.tick(new Date('2027-03-10T17:05:00Z'));
+    await s.svc.tick(new Date('2027-03-10T17:20:00Z'));
+    await s.svc.tick(new Date('2027-03-10T17:35:00Z'));
+    expect(s.settingsRepo.find).toHaveBeenCalledTimes(2);
   });
 
   it('a night booked meanwhile goes back to the standard price in RentAI', async () => {
@@ -465,10 +581,13 @@ describe('PricingLoweringService — live', () => {
       env: LIVE,
       settings: { ...LEAD_ONLY, lead: { ...LEAD_ONLY.lead, ladder: [{ kind: 'days', days: 1, pct: 10 }] } },
       stored: { '2027-03-10': { b: -10, a: -10 }, '2027-03-11': { b: -10, a: -10 } },
-      deals: { lastMinutePct: 25, lastMinuteDays: 5, earlyBirdPct: null, earlyBirdMonths: null },
     });
+    await s.svc.tick(hour(17)); // the first run checks everything with Booking once
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
+    s.dealsRepo.findOne.mockResolvedValue({ lastMinutePct: 25, lastMinuteDays: 5, earlyBirdPct: null, earlyBirdMonths: null } as never);
+    (s.events.emit as jest.Mock).mockClear();
     await s.svc.tick(hour(18));
-    expect(s.dates.runPricesAuto).not.toHaveBeenCalled();
+    expect(s.dates.runPricesAuto).toHaveBeenCalledTimes(1);
     expect(s.stored.get('2027-03-10')).toEqual({ b: -10, a: -5 });
     expect(s.events.emit).toHaveBeenCalledWith(AIRBNB_OWN_PRICES_CHANGED, { propertyId: PILOT.id, from: '2027-03-10', to: '2027-03-11' });
   });

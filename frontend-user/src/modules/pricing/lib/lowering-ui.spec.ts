@@ -41,7 +41,8 @@ describe('lowering-ui', () => {
   it('smooth timeline: from the start day to the full discount at the check-in hour', () => {
     const t = leadTimeline({ ...S, lead: { ...S.lead, mode: 'smooth' } });
     assert.deepEqual(t.map((m) => (m.kind === 'smooth' ? m.days : -1)), [14, 7, 3, 1, 0]);
-    assert.deepEqual(t.map((m) => m.totalPct), [0, 13, 20, 23, 25]);
+    // 12.5 → 10, 19.6 → 15, 23.2 → 20 (steps of 5)
+    assert.deepEqual(t.map((m) => m.totalPct), [0, 10, 15, 20, 25]);
   });
 
   it('lead off: no moments', () => assert.deepEqual(leadTimeline({ ...S, lead: { ...S.lead, mode: 'off' } }), []));

@@ -1,5 +1,8 @@
 import type { LadderStep, LoweringSettings } from '../api';
 
+/** The smooth slide moves in steps of this many percent (backend lowering.util.ts SMOOTH_STEP). */
+export const SMOOTH_STEP = 5;
+
 /** Ladder steps in the order they are reached: by days (far first), then the hours of the arrival day. */
 export function sortLadder(steps: readonly LadderStep[]): LadderStep[] {
   const key = (s: LadderStep) => (s.kind === 'days' ? -s.days * 100 : s.hour);
@@ -59,9 +62,10 @@ export function leadTimeline(s: LoweringSettings): TimelineMoment[] {
     const { startDays, maxPct } = s.lead.smooth;
     const checkIn = s.limits.checkInHour;
     const span = startDays * 24;
+    // As on the server: steps of SMOOTH_STEP %.
     const at = (days: number, hour: number) => {
       const left = days * 24 + checkIn - hour;
-      return left >= span ? 0 : left <= 0 ? maxPct : Math.round((maxPct * (span - left)) / span);
+      return left >= span ? 0 : left <= 0 ? maxPct : Math.min(maxPct, Math.floor((maxPct * (span - left)) / span / SMOOTH_STEP) * SMOOTH_STEP);
     };
     const days = [...new Set([startDays, Math.round(startDays / 2), 7, 3, 1].filter((d) => d >= 1 && d <= startDays))].sort((a, b) => b - a);
     const out: TimelineMoment[] = days.map((d) => ({ kind: 'smooth', days: d, hour: checkIn, totalPct: Math.min(at(d, checkIn), cap), capped: at(d, checkIn) > cap }));

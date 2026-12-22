@@ -2504,14 +2504,16 @@
         "dry": "Preview only: the block is not switched on, no prices are sent. You see what would be done and why.",
         "live": "On: every hour new prices of free nights go to Booking and Airbnb.",
         "replacesAutoPrice": "Once really switched on, it replaces «Auto prices»: the two never run together, so discounts do not stack.",
-        "airbnbFollowsBooking": "Airbnb takes its price from Booking now: the lowering reaches Airbnb through the Booking price, the separate Airbnb percent is not used."
+        "airbnbFollowsBooking": "Airbnb takes its price from Booking now: the lowering reaches Airbnb through the Booking price, the separate Airbnb percent is not used.",
+        "leftovers": "{count, plural, one {# night keeps} other {# nights keep}} a percent set while the lowering was sending: Booking and Airbnb may still show a lowered price there. Back to the standard: switch sending on and the switch on this tab off (or «Send to Booking» for those nights; «Auto prices» running live take them over)."
       },
       "switch": {
         "title": "Price lowering",
         "hint": "Main switch. While off, the plan below still shows what would happen.",
         "on": "On",
         "off": "Off",
-        "isDefault": "Not saved yet: the recommended settings (the manager's ladder) are shown."
+        "isDefault": "Not saved yet: the recommended settings (the manager's ladder) are shown.",
+        "broken": "The saved settings no longer pass the check: the lowering is off until they are saved again."
       },
       "lead": {
         "title": "Closer to arrival",
@@ -2539,7 +2541,7 @@
         "smoothMiddle": "days before and reach by the check-in hour",
         "smoothAfter": "%",
         "smoothTo": "Percent at the check-in hour",
-        "smoothHint": "The discount grows a little every hour, without jumps.",
+        "smoothHint": "The discount grows in steps of 5 % as the arrival gets closer, without jumps.",
         "offHint": "The price does not depend on how close the arrival is."
       },
       "occupancy": {
@@ -2600,7 +2602,7 @@
         "horizonAfter": "days ahead",
         "airbnbDeals": "Count Airbnb's «last minute» and «early bird» discounts in",
         "airbnbDealsHint": "Airbnb takes them off our price itself. We lower less on Airbnb so the two together stay within the limit.",
-        "minPriceNote": "The property's minimum price («Minimum prices») always holds. The arrival lowering and the gap discount never add up: the bigger one acts."
+        "minPriceNote": "The property's minimum price («Minimum prices») always holds. The arrival lowering and the gap discount never add up: the bigger one acts. A «Discount» on the night counts inside the limit. Booking's own promotions (Basic, Booking last minute) do not: Booking gives them on top of our price."
       },
       "example": {
         "title": "What it looks like",
@@ -2668,7 +2670,8 @@
         "pacing": "sold {sold} % vs plan {target} % → {pct}",
         "month": "{month}: unsold {unsold} % → {pct}",
         "cap": "limit: {pct}",
-        "airbnbDeal": "Airbnb gives −{pct} % itself, ours is smaller there"
+        "airbnbDeal": "Airbnb gives −{pct} % itself, ours is smaller there",
+        "discount": "«Discount» on {channel} −{pct} % applies too: our lowering is smaller there"
       },
       "journal": {
         "title": "Journal",

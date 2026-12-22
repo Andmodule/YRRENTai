@@ -1,6 +1,9 @@
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
-import { loweringProblem } from '../lowering.util';
+import { addDays, loweringProblem } from '../lowering.util';
+
+/** A real calendar day (2026-02-30 is refused, not moved to March). */
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && addDays(v, 0) === v, 'Нет такого дня');
 
 const int = z.coerce.number().int();
 
@@ -51,7 +54,7 @@ export class LoweringSaveDto extends createZodDto(loweringSaveSchema) {}
 /** «Как будет»: the local day and hour to show the plan for. */
 export const loweringAtSchema = z
   .object({
-    day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    day: ymd.optional(),
     hour: z.coerce.number().int().min(0).max(23).optional(),
   })
   .strict();
@@ -60,7 +63,7 @@ export class LoweringAtDto extends createZodDto(loweringAtSchema) {}
 export const loweringPreviewSchema = z
   .object({
     settings: loweringSettingsSchema,
-    at: z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), hour: z.coerce.number().int().min(0).max(23) }).strict().optional(),
+    at: z.object({ day: ymd, hour: z.coerce.number().int().min(0).max(23) }).strict().optional(),
   })
   .strict();
 export class LoweringPreviewDto extends createZodDto(loweringPreviewSchema) {}

@@ -146,6 +146,7 @@ export function LoweringScreen() {
           <p className="font-medium">{t(data.dryRun ? 'mode.dry' : 'mode.live')}</p>
           {data.replacesAutoPrice ? <p className="text-xs">{t('mode.replacesAutoPrice')}</p> : null}
           {!data.airbnbOwnPrice ? <p className="text-xs">{t('mode.airbnbFollowsBooking')}</p> : null}
+          {data.leftovers ? <p className="text-xs font-semibold">{t('mode.leftovers', { count: data.leftovers })}</p> : null}
         </div>
       ) : null}
 
@@ -165,6 +166,7 @@ export function LoweringScreen() {
             }
           >
             {saved?.isDefault ? <p className="text-xs text-muted-foreground">{t('switch.isDefault')}</p> : null}
+            {saved?.broken ? <p className="text-xs text-destructive">{t('switch.broken')}</p> : null}
           </Card>
 
           <LeadCard s={s} setS={setS} />
@@ -629,6 +631,8 @@ function useReasonLabel() {
         return t('cap', { pct: signed(r.pct) });
       case 'airbnb_deal':
         return t('airbnbDeal', { pct: r.pct });
+      case 'discount':
+        return t('discount', { pct: r.pct, channel: r.channel === 'booking' ? 'Booking' : 'Airbnb' });
     }
   };
 }

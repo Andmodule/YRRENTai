@@ -524,7 +524,8 @@ export type LoweringReason =
   | { kind: 'pacing'; pct: number; fromDay: number; toDay: number; soldPct: number; targetPct: number }
   | { kind: 'month'; pct: number; month: string; unsoldPct: number }
   | { kind: 'cap'; pct: number }
-  | { kind: 'airbnb_deal'; pct: number };
+  | { kind: 'airbnb_deal'; pct: number }
+  | { kind: 'discount'; pct: number; channel: 'booking' | 'airbnb' };
 export type LoweringNightStatus = 'changed' | 'minimum' | 'booked' | 'typed' | 'no_base' | 'none' | 'past';
 export interface LoweringNight {
   date: string;
@@ -578,8 +579,10 @@ export interface LoweringOverview {
   dryRun: boolean;
   replacesAutoPrice: boolean;
   airbnbOwnPrice: boolean;
+  /** Not really sending, yet nights still carry a percent it stored while it did. */
+  leftovers?: number;
   defaults: LoweringSettings;
-  saved: { enabled: boolean; settings: LoweringSettings; isDefault: boolean };
+  saved: { enabled: boolean; settings: LoweringSettings; isDefault: boolean; broken?: boolean };
   properties: LoweringRow[];
   runs: LoweringRun[];
 }

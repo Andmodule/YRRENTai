@@ -1,6 +1,6 @@
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/hooks/use-auth';
 import {
   pricingApi,
@@ -208,6 +208,8 @@ export function useLowering(enabled: boolean, at?: LoweringAt) {
     queryKey: [...pricingKeys.lowering, at?.day ?? 'now', at?.hour ?? -1],
     queryFn: () => pricingApi.lowering.get(at),
     enabled,
+    // Another day / hour keeps the page (and the draft) while the new plan loads.
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
     retry: false,
   });
@@ -219,6 +221,7 @@ export function useLoweringPreview(enabled: boolean, settings: LoweringSettings 
     queryKey: [...pricingKeys.lowering, 'preview', key, at?.day ?? 'now', at?.hour ?? -1],
     queryFn: () => pricingApi.lowering.preview(settings!, at),
     enabled: enabled && !!settings,
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
     retry: false,
   });

@@ -56,6 +56,8 @@ function setup(
     busy?: boolean;
     sendThrows?: Error;
     jobState?: 'done' | 'failed';
+    /** Nights «Снижение цены» left a percent on: night → pct. */
+    lowering?: Record<string, number>;
   } = {},
 ) {
   const values: Record<string, unknown> = {
@@ -179,6 +181,12 @@ function setup(
     getMany: jest.fn(async () => stays.map((s, i) => ({ id: `b${i}`, checkIn: at(s.checkIn), checkOut: at(s.checkOut) }))),
   };
   const bookingRepo = { createQueryBuilder: jest.fn(() => qb) };
+  const lowering = new Map(Object.entries(opts.lowering ?? {}));
+  const loweringRepo = {
+    find: jest.fn(async () => [...lowering].map(([date, pct]) => ({ propertyId: PILOT.id, date, pctBooking: pct, pctAirbnb: pct }))),
+    delete: jest.fn(async ({ date }: { date: { _value: string[] } }) => date._value.forEach((d) => lowering.delete(d))),
+  };
+  const events = { emit: jest.fn() };
   const svc = new PricingAutoPriceService(
     cfg,
     pricing as unknown as PricingService,
@@ -190,8 +198,10 @@ function setup(
     autoRepo as unknown as Repository<PropertyAutoPriceEntity>,
     runRepo as unknown as Repository<PricingAutoPriceRunEntity>,
     bookingRepo as unknown as Repository<BookingEntity>,
+    loweringRepo as never,
+    events as never,
   );
-  return { svc, stored, runs, dataSource, dates, basePrice, settingsRepo, runRepo };
+  return { svc, stored, runs, dataSource, dates, basePrice, settingsRepo, runRepo, lowering, events };
 }
 
 type S = ReturnType<typeof setup>;
@@ -574,6 +584,27 @@ describe('PricingAutoPriceService — daily run, live', () => {
     await s.svc.runAll();
     expect(s.runs[0]!.result).toMatchObject({ failed: 1, error: 'JOB_FAILED' });
     expect(s.stored.size).toBe(6);
+  });
+
+  it('nights «Снижение цены» left behind (it is not sending now) are sent at the rule\'s price and taken over', async () => {
+    const s = setup({ env: LIVE, settings: ON, lowering: { '2026-12-20': -30 } });
+    await s.svc.runAll();
+    const targets = s.dates.runPricesAuto.mock.calls[0]![1] as Map<string, number>;
+    expect(targets.has('2026-12-20')).toBe(true);
+    expect(s.lowering.size).toBe(0);
+    expect(s.events.emit).toHaveBeenCalledWith('pricing.airbnb-own-prices-changed', { propertyId: PILOT.id, from: '2026-12-20', to: '2026-12-20' });
+  });
+
+  it('left-behind lowering nights stay when Booking did not take the send', async () => {
+    const s = setup({ env: LIVE, settings: ON, jobState: 'failed', lowering: { '2026-12-20': -30 } });
+    await s.svc.runAll();
+    expect(s.lowering.size).toBe(1);
+  });
+
+  it('«Только показывать»: left-behind lowering nights are not touched', async () => {
+    const s = setup({ settings: ON, lowering: { '2026-12-20': -30 } });
+    await s.svc.runAll();
+    expect(s.lowering.size).toBe(1);
   });
 
   it('a lowering never lifts a night that is already under the minimum', async () => {
