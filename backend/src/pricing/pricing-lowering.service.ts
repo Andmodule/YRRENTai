@@ -136,11 +136,11 @@ function settingsKey(v: { enabled: boolean; settings: LoweringSettings }): strin
  * «Цены → Снижение цены» (ZODOMUS_PROMOTIONS_LOWERING_ENABLED, off by default; needs «Базовая цена», «Открыть /
  * закрыть даты» and the migration 1779500000000-pricing-lowering).
  *
- * Every hour, for every property of the pilot list, the plan of lowering.util.ts is made for the property's local day
+ * Every half hour, for every property of the pilot list, the plan of lowering.util.ts is made for the property's local day
  * and hour: lead-time steps (days, then hours of the arrival day) or a smooth slide, occupancy against targets (down or
  * up) or the month check, gaps between bookings — within the largest discount and the minimum price. Only nights whose
  * percent changed go out: Booking through the same runs as «Отправить в Booking», Airbnb through its own price.
- * Nights Booking did not take are not stored and go again the next hour. In «Только показывать» (the default) nothing
+ * Nights Booking did not take keep their Booking percent and go again the next run (see runOne). In «Только показывать» (the default) nothing
  * is stored or sent; the journal gets a row when what it would do changes.
  */
 @Injectable()
