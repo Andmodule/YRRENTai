@@ -12,6 +12,9 @@ import {
   isRealYmd,
   MAX_PICK_NIGHTS,
   nextSelection,
+  pickAgainRange,
+  pickIsLoading,
+  pickWindow,
   orderedRange,
   rangeFromFields,
   parseMonth,
@@ -303,7 +306,8 @@ describe('range by drag and by «С / По»', () => {
   const cur = { from: '2027-01-03', to: '2027-01-31' };
   const MIN = '2026-12-23';
   const MAX = '2027-12-23';
-  const ok = (from: string, to: string) => ({ ok: true, range: { from, to } });
+  const ok = (from: string, to: string) => ({ ok: true, range: { from, to }, replaced: null });
+  const jump = (field: 'from' | 'to', night: string, end: string) => ({ ok: true, range: { from: night, to: night }, replaced: { field, night, end } });
   const set = (field: 'from' | 'to', value: string, of = cur) => rangeFromFields(of, field, value, MIN, MAX);
 
   it('moves one end from a field', () => {
@@ -322,8 +326,62 @@ describe('range by drag and by «С / По»', () => {
   });
 
   it('a date past the other end picks that one night, never the nights in between', () => {
-    assert.deepEqual(set('from', '2027-03-01'), ok('2027-03-01', '2027-03-01'));
-    assert.deepEqual(set('to', '2026-12-30'), ok('2026-12-30', '2026-12-30'));
+    assert.deepEqual(set('from', '2027-03-01'), jump('from', '2027-03-01', '2027-01-31'));
+    assert.deepEqual(set('to', '2026-12-30'), jump('to', '2026-12-30', '2027-01-03'));
+  });
+
+  describe('a slip corrected in the same field', () => {
+    const next = (r: ReturnType<typeof rangeFromFields>, field: 'from' | 'to', value: string) => {
+      assert.ok(r.ok);
+      return rangeFromFields(r.range, field, value, MIN, MAX, r.replaced);
+    };
+
+    it('gets the lost end back: «С» 3 March, then 3 January → 3–31 January, not till 3 March', () => {
+      assert.deepEqual(next(set('from', '2027-03-03'), 'from', '2027-01-03'), ok('2027-01-03', '2027-01-31'));
+      assert.deepEqual(next(set('to', '2026-12-30'), 'to', '2027-01-20'), ok('2027-01-03', '2027-01-20'));
+    });
+
+    it('survives several slips in a row (a phone date wheel)', () => {
+      const twice = next(set('from', '2027-03-03'), 'from', '2027-04-03');
+      assert.deepEqual(twice, jump('from', '2027-04-03', '2027-01-31'));
+      assert.deepEqual(next(twice, 'from', '2027-01-05'), ok('2027-01-05', '2027-01-31'));
+    });
+
+    it('the other field goes on from the new night', () => {
+      assert.deepEqual(next(set('from', '2027-03-03'), 'to', '2027-03-20'), ok('2027-03-03', '2027-03-20'));
+    });
+
+    it('is forgotten once another night was picked in the grid', () => {
+      const r = set('from', '2027-03-03');
+      assert.ok(r.ok);
+      const other = { from: '2027-02-10', to: '2027-02-10' };
+      assert.deepEqual(rangeFromFields(other, 'from', '2027-02-05', MIN, MAX, r.replaced), ok('2027-02-05', '2027-02-10'));
+    });
+  });
+
+  it('pickWindow: the month while the pick is inside it, else the pick itself', () => {
+    const [F, T] = ['2027-01-01', '2027-01-31'];
+    assert.deepEqual(pickWindow(null, F, T), { from: F, to: T, spans: false });
+    assert.deepEqual(pickWindow({ from: F, to: T }, F, T), { from: F, to: T, spans: false });
+    assert.deepEqual(pickWindow({ from: '2027-01-03', to: '2027-02-01' }, F, T), { from: '2027-01-03', to: '2027-02-01', spans: true });
+    assert.deepEqual(pickWindow({ from: '2026-12-31', to: '2027-01-05' }, F, T), { from: '2026-12-31', to: '2027-01-05', spans: true });
+    assert.deepEqual(pickWindow({ from: '2027-02-10', to: '2027-02-12' }, F, T), { from: '2027-02-10', to: '2027-02-12', spans: true });
+  });
+
+  it('pickIsLoading: no data, or the previous window standing in — also for the month just turned', () => {
+    const one = { from: '2027-02-10', to: '2027-02-12' };
+    assert.equal(pickIsLoading(one, { data: undefined, isPlaceholderData: false }), true);
+    assert.equal(pickIsLoading(one, { data: {}, isPlaceholderData: true }), true);
+    assert.equal(pickIsLoading(one, { data: {}, isPlaceholderData: false }), false);
+    assert.equal(pickIsLoading(null, { data: {}, isPlaceholderData: true }), false);
+  });
+
+  it('pickAgainRange: whole when it fits, else from the month on screen', () => {
+    const half = { from: '2027-01-01', to: '2027-06-30' };
+    assert.deepEqual(pickAgainRange({ from: '2027-01-01', to: '2027-04-30' }, '2027-03-01'), { from: '2027-01-01', to: '2027-04-30', cut: false });
+    assert.deepEqual(pickAgainRange(half, '2027-06-01'), { from: '2027-06-01', to: '2027-06-30', cut: true });
+    assert.deepEqual(pickAgainRange(half, '2027-01-01'), { from: '2027-01-01', to: '2027-04-30', cut: true });
+    assert.deepEqual(pickAgainRange({ from: '2027-01-10', to: '2027-06-30' }, '2027-01-01'), { from: '2027-01-10', to: '2027-05-09', cut: true });
   });
 
   it('keeps the range when a field is emptied, broken or not a real day', () => {

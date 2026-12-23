@@ -69,8 +69,27 @@ function RangeDateField({
   useEffect(() => {
     if (ref.current && ref.current.value !== value) ref.current.value = value;
   }, [value]);
-  const apply = (el: HTMLInputElement) => {
-    if (el.value !== value && !onApply(el.value)) el.value = value;
+  /** The mouse button is down: a click follows the blur it caused. */
+  const pressed = useRef(false);
+  useEffect(() => {
+    const down = () => void (pressed.current = true);
+    // After the click, which comes right behind the release.
+    const up = () => void window.setTimeout(() => (pressed.current = false), 0);
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    return () => {
+      window.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+    };
+  }, []);
+  /** False when the date was not taken (the field is back to the real one). */
+  const apply = (el: HTMLInputElement): boolean => {
+    // A half-typed date reads as an empty value.
+    if (el.value === value || onApply(el.value)) return true;
+    el.value = value;
+    return false;
   };
   return (
     <label className="space-y-1 text-xs text-muted-foreground">
@@ -89,7 +108,9 @@ function RangeDateField({
         }}
         onBlur={(e) => {
           // Escape clears the selection and takes the field away: a half-typed date must not bring it back.
-          if (e.currentTarget.isConnected) apply(e.currentTarget);
+          if (!e.currentTarget.isConnected || apply(e.currentTarget)) return;
+          // The date was refused by a press on, say, «Сохранить»: that click was meant for the new dates, not the old ones.
+          if (pressed.current) swallowNextClick();
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && e.currentTarget.value !== value) {
@@ -100,6 +121,23 @@ function RangeDateField({
       />
     </label>
   );
+}
+
+/** Eats the click of the press that is going on now, and nothing after it. */
+function swallowNextClick() {
+  const eat = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const done = () =>
+    void window.setTimeout(() => {
+      window.removeEventListener('click', eat, true);
+      window.removeEventListener('pointerup', done, true);
+      window.removeEventListener('pointercancel', done, true);
+    }, 0);
+  window.addEventListener('click', eat, true);
+  window.addEventListener('pointerup', done, true);
+  window.addEventListener('pointercancel', done, true);
 }
 
 /** Booking-style date fields for the picked nights. */
@@ -119,7 +157,8 @@ export function RangeFields({ selection, range }: { selection: NightSelection; r
       invalid={error?.field === which}
       onApply={(v) => {
         const r = range.onChange(which, v);
-        if (r.ok || r.reason === 'empty') setError(null);
+        if (r.ok) setError(null);
+        else if (r.reason === 'empty') setError({ field: which, text: t('rangeEmpty') });
         else if (r.reason === 'outside') setError({ field: which, text: t('rangeOutside', { from: day(range.min), to: day(range.max) }) });
         else setError({ field: which, text: t('rangeTooLong', { max: MAX_PICK_NIGHTS, range: fmtRange(r.from, r.to), count: r.nights }) });
         return r.ok;

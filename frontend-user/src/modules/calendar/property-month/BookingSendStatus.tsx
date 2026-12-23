@@ -10,6 +10,7 @@ import { useStayRangeFormatter } from '@/modules/pricing/components/shared';
 import { addDaysYmd } from '@/modules/pricing/lib/pricing-ui';
 import type { CalendarDatesJob } from '../calendar-dates-api';
 import { resendRange, sendStatus } from '../lib/booking-send';
+import { pickAgainRange } from '../lib/property-month';
 
 /**
  * The property's last Booking run, always above the month: on a phone the panel that sent it lives in a sheet
@@ -41,11 +42,11 @@ export function BookingSendStatus({
     ? format(atDate, atDate.getFullYear() === new Date().getFullYear() ? 'd MMM, HH:mm' : 'd MMM yyyy, HH:mm', { locale: dateLocale })
     : '';
   const auto = job.source === 'auto' ? ` ${t('auto')}` : '';
-  // Only a price run is sent again from here (opening / closing — «Продажи»), and only from a month it touches; the whole range is picked.
+  // Only a price run is sent again from here (opening / closing — «Продажи»), and only from a month it touches.
   const again = job.action === 'price' ? resendRange(job) : null;
   const pick =
     again && again.from <= monthTo && again.to >= monthFrom
-      ? again
+      ? pickAgainRange(again, monthFrom)
       : null;
 
   const tone =
@@ -89,7 +90,7 @@ export function BookingSendStatus({
       </p>
       {pick ? (
         <Button type="button" size="sm" variant="outline" className="h-11 shrink-0 bg-background" onClick={() => onPick(pick.from, pick.to)}>
-          {t('pickAgain')}
+          {pick.cut ? t('pickAgainPart', { range: fmtRange(pick.from, pick.to) }) : t('pickAgain')}
         </Button>
       ) : null}
     </div>

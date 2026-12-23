@@ -97,9 +97,39 @@ export function clampPick(a: string, b: string): NightSelection {
   return { from, to: to > last ? last : to };
 }
 
+/**
+ * Nights to pick again after a broken-off run: all of them, or — when they are more than one pick takes — the part
+ * that starts with the month on screen (`cut`: the button names it).
+ */
+export function pickAgainRange(again: NightSelection, monthFrom: string): NightSelection & { cut: boolean } {
+  if (nightsCount(again.from, again.to) <= MAX_PICK_NIGHTS) return { ...again, cut: false };
+  const from = again.from > monthFrom ? again.from : monthFrom;
+  return { ...clampPick(from, again.to), cut: true };
+}
+
+/**
+ * Which nights the panel works on: the month on screen while the picked ones are inside it, else the picked range
+ * itself (`spans`).
+ */
+export function pickWindow(sel: NightSelection | null, monthFrom: string, monthTo: string): NightSelection & { spans: boolean } {
+  const spans = sel != null && (sel.from < monthFrom || sel.to > monthTo);
+  return spans ? { from: sel.from, to: sel.to, spans } : { from: monthFrom, to: monthTo, spans };
+}
+
+/**
+ * The picked nights are not here yet. react-query shows the previous window's answer (`isPlaceholderData`) until the
+ * new one comes — also for the month on screen right after it was turned: nothing may be priced on those nights.
+ */
+export function pickIsLoading(sel: NightSelection | null, q: { data: unknown; isPlaceholderData: boolean }): boolean {
+  return sel != null && (q.data == null || q.isPlaceholderData);
+}
+
+/** The end of the range a jump in `field` to `night` took away. */
+export type ReplacedEnd = { field: 'from' | 'to'; night: string; end: string };
+
 /** What a date typed in «С» / «По» does: the new range, or why the old one stays. */
 export type RangeFieldResult =
-  | { ok: true; range: NightSelection }
+  | { ok: true; range: NightSelection; replaced: ReplacedEnd | null }
   | { ok: false; reason: 'empty' }
   | { ok: false; reason: 'outside' }
   | { ok: false; reason: 'tooLong'; from: string; to: string; nights: number };
@@ -109,6 +139,8 @@ export type RangeFieldResult =
  * «С» after «По» (or «По» before «С») picks that one night: the other end is typed next, and nights between the
  * old range and the new date are never picked by accident. Nothing is cut silently: a date that does not fit
  * leaves the range as it was, with the reason.
+ * `replaced` — the other end that such a jump took away: a slip («3 March» for «3 January») corrected in the same
+ * field gets it back, instead of a range from the new date to the slip.
  */
 export function rangeFromFields(
   current: NightSelection,
@@ -116,14 +148,18 @@ export function rangeFromFields(
   value: string,
   min: string,
   max: string,
+  replaced: ReplacedEnd | null = null,
 ): RangeFieldResult {
   if (!isRealYmd(value)) return { ok: false, reason: 'empty' };
   if (value < min || value > max) return { ok: false, reason: 'outside' };
-  const next = { ...current, [field]: value };
-  if (next.from > next.to) return { ok: true, range: { from: value, to: value } };
+  const other = field === 'from' ? 'to' : 'from';
+  const otherEnd =
+    replaced && replaced.field === field && current.from === current.to && current.from === replaced.night ? replaced.end : current[other];
+  const next = field === 'from' ? { from: value, to: otherEnd } : { from: otherEnd, to: value };
+  if (next.from > next.to) return { ok: true, range: { from: value, to: value }, replaced: { field, night: value, end: otherEnd } };
   const nights = nightsCount(next.from, next.to);
   if (nights > MAX_PICK_NIGHTS) return { ok: false, reason: 'tooLong', ...next, nights };
-  return { ok: true, range: next };
+  return { ok: true, range: next, replaced: null };
 }
 
 /**

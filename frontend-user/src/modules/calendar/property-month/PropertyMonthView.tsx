@@ -18,8 +18,9 @@ import { SmartCreateSheet } from '@/modules/tasks/components/manager/SmartCreate
 import { usePricingAccess, usePricingProperties } from '@/modules/pricing/hooks';
 import { PromotionFormSheet, type PromotionFormInitial } from '@/modules/pricing/components/PromotionFormSheet';
 import { CalendarPromotionDialog } from '@/modules/pricing/components/calendar/CalendarPromotionDialog';
-import { addDaysYmd, localYmd, promotionsForCell, ymdToDate } from '@/modules/pricing/lib/pricing-ui';
-import type { Reservation } from '../types';
+import { addDaysYmd, localYmd, nightsCount, promotionsForCell, ymdToDate } from '@/modules/pricing/lib/pricing-ui';
+import { useStayRangeFormatter } from '@/modules/pricing/components/shared';
+import type { Property, Reservation } from '../types';
 import { useCalendarDatesAccess } from '../calendar-dates-api';
 import { CalendarError } from '../components/CalendarError';
 import { CalendarDatesSheet } from '../components/CalendarDatesSheet';
@@ -35,8 +36,11 @@ import {
   type NightSelection,
   nextSelection,
   parseMonth,
+  pickIsLoading,
+  pickWindow,
   type RangeFieldResult,
   rangeFromFields,
+  type ReplacedEnd,
   shiftMonth,
   summarizeNights,
 } from '../lib/property-month';
@@ -63,6 +67,7 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
   const t = useTranslations('calendar.propertyMonth');
   const tc = useTranslations('calendar');
   const dateLocale = useDateLocale();
+  const fmtRange = useStayRangeFormatter();
   const isMobile = useIsMobile();
   const router = useRouter();
   const pathname = usePathname();
@@ -120,20 +125,13 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
    * The picked nights reach outside the month on screen (typed dates, or the month was turned): the panel and the
    * sheets work on a window of their own — the whole range, not its part in the month.
    */
-  const spans = selection != null && (selection.from < from || selection.to > to);
-  const pickFrom = spans ? selection.from : from;
-  const pickTo = spans ? selection.to : to;
+  const { from: pickFrom, to: pickTo, spans } = pickWindow(selection, from, to);
   const ownWindow = usePropertyNights({ ...nightsOf, from: pickFrom, to: pickTo, enabled: spans });
   const pick = spans ? ownWindow : shown;
-  // Until the window's own nights are here the cached ones of another window stand in: nothing is priced on them.
-  const pickLoading = spans && (!ownWindow.calendar.data || ownWindow.calendar.isPlaceholderData);
-  const pickFailed = pickLoading && ownWindow.calendar.isError;
+  const pickLoading = pickIsLoading(selection, pick.calendar);
+  const pickFailed = pickLoading && pick.calendar.isError;
   const pickNights = pickLoading ? NO_NIGHTS : pick.nights;
   const pickProperty = pickLoading ? null : pick.property;
-  const propertyList = useMemo(() => {
-    const p = pickProperty ?? property;
-    return p ? [p] : [];
-  }, [pickProperty, property]);
 
   const summary = useMemo(() => summarizeNights(nights), [nights]);
 
@@ -180,12 +178,19 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
   /** «С» / «По» in the panel: from today (the whole month on screen when it has past nights) to the calendar's horizon. */
   const lastNight = lastAllowedNight(today, datesAccess.horizonDays);
   const fieldMin = from < today ? from : today;
-  const fieldMax = to > lastNight ? to : lastNight;
+  const fieldMax = lastNight;
+  const replacedEnd = useRef<ReplacedEnd | null>(null);
+  useEffect(() => {
+    if (!selection) replacedEnd.current = null;
+  }, [selection]);
   const onRangeField = useCallback(
     (field: 'from' | 'to', value: string): RangeFieldResult => {
       if (!selection) return { ok: false, reason: 'empty' };
-      const r = rangeFromFields(selection, field, value, fieldMin, fieldMax);
-      if (r.ok) setSelection(r.range);
+      const r = rangeFromFields(selection, field, value, fieldMin, fieldMax, replacedEnd.current);
+      if (r.ok) {
+        replacedEnd.current = r.replaced;
+        setSelection(r.range);
+      }
       return r;
     },
     [selection, fieldMin, fieldMax],
@@ -208,9 +213,13 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
   const [nightPromo, setNightPromo] = useState<string | null>(null);
   const [openReservation, setOpenReservation] = useState<Reservation | null>(null);
   const [taskReservation, setTaskReservation] = useState<Reservation | null>(null);
-  // Sheets read their initial dates when they open: keep them while open even if the selection changes.
+  // Sheets read their initial dates and prices when they open: both are kept while open. A property that changed under
+  // an open sheet (the picked nights finished loading) would reset the form over what the person has typed.
   const [sheetDates, setSheetDates] = useState<{ checkIn: string; checkOut: string } | null>(null);
+  const [sheetProperties, setSheetProperties] = useState<Property[]>([]);
   const withDates = (open: (o: boolean) => void) => () => {
+    const p = pickProperty ?? property;
+    setSheetProperties(p ? [p] : []);
     setSheetDates(gridDates);
     open(true);
   };
@@ -225,8 +234,11 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
     };
   }, [nightPromo, pickProperty, pick.promotions.data, propertyId]);
 
+  /** The panels price exactly the picked range, or nothing. */
+  const pickReady =
+    selection != null && !pickLoading && pickedNights[0]?.ymd === selection.from && pickedNights[pickedNights.length - 1]?.ymd === selection.to;
   const basePriceNode =
-    basePriceOn && selection && !pickLoading && pick.basePrices.data && pick.guestPrices.data ? (
+    basePriceOn && selection && pickReady && pick.basePrices.data && pick.guestPrices.data ? (
       <BasePricePanel
         // The Airbnb mode comes from a query that may land after the pick: remount so the default channels follow.
         key={`${selection.from}|${selection.to}|${!airbnbConnected ? 'off' : airbnbFromBase ? 'base' : 'booking'}`}
@@ -258,7 +270,7 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
       />
     ) : null;
   const guestPriceNode =
-    guestPriceOn && selection && !pickLoading ? (
+    guestPriceOn && selection && pickReady ? (
       <GuestPricePanel
         propertyId={propertyId}
         from={pickFrom}
@@ -273,7 +285,8 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
       />
     ) : null;
   const nightActions = {
-    onSetPrice: linked && !baseSends ? withDates(setPriceOpen) : undefined,
+    // It starts from the price there is now: not before the picked nights are here.
+    onSetPrice: linked && !baseSends && !pickLoading ? withDates(setPriceOpen) : undefined,
     // The price itself goes down (no Booking promotion): the «Снизить цену» block of «Базовая цена».
     onLowerPrice: linked && selection && basePriceNode && pick.basePrices.data?.discountsEnabled ? () => void focusLowerPrice() : undefined,
     onDiscount:
@@ -291,7 +304,7 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
   const pickStatus = pickFailed ? (
     <p className="flex flex-wrap items-center gap-2 text-sm text-amber-700 dark:text-amber-400" role="alert">
       <span className="min-w-0 flex-1">{t('pickFailed')}</span>
-      <Button type="button" size="sm" variant="outline" onClick={() => void ownWindow.calendar.refetch()}>
+      <Button type="button" size="sm" variant="outline" onClick={() => void pick.calendar.refetch()}>
         {t('pickRetry')}
       </Button>
     </p>
@@ -300,6 +313,16 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
       <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
       {t('pickLoading')}
     </p>
+  ) : spans && pickProperty && (pickProperty.otaAriPending || pickProperty.otaAriStale) ? (
+    // The line above the month speaks of the month only.
+    <AriFreshness
+      fetchedAt={pickProperty.otaAriFetchedAt ?? null}
+      pending={Boolean(pickProperty.otaAriPending)}
+      refreshing={Boolean(pickProperty.otaAriRefreshing)}
+      stale={Boolean(pickProperty.otaAriStale)}
+      unavailable={Boolean(pickProperty.ariUnavailable)}
+      dateLocale={dateLocale}
+    />
   ) : null;
   /** Phone: the picked nights go to a bottom sheet with tabs; the panel under the month keeps the month summary. */
   const sheetMode = isMobile && selection != null;
@@ -389,6 +412,16 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
                 </Button>
               </div>
             ) : null}
+            {spans && selection ? (
+              <p className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-950 dark:border-blue-500/40 dark:bg-blue-500/10 dark:text-blue-100">
+                <span className="min-w-0 flex-1">
+                  {t('spansNote', { range: fmtRange(selection.from, selection.to), count: nightsCount(selection.from, selection.to) })}
+                </span>
+                <Button type="button" size="sm" variant="outline" onClick={() => setSelection(null)}>
+                  {t('clear')}
+                </Button>
+              </p>
+            ) : null}
             <MonthGrid month={month} nights={nights} selection={selection} onPick={onPick} onRange={onRange} rows={cellRows} />
             <p className="mt-2 text-xs text-muted-foreground">{t('gridHint')}</p>
             {sheetMode && selection ? (
@@ -448,14 +481,14 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
       <SetOtaPriceSheet
         open={priceOpen}
         onOpenChange={setPriceOpen}
-        properties={propertyList}
+        properties={sheetProperties}
         initialPropertyId={propertyId}
         initialGridDates={sheetDates}
       />
       <NewBookingSheet
         open={bookingOpen}
         onOpenChange={setBookingOpen}
-        properties={propertyList}
+        properties={sheetProperties}
         initialPropertyId={propertyId}
         initialGridDates={sheetDates}
       />
@@ -463,7 +496,7 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
         <CalendarDatesSheet
           open={datesOpen}
           onOpenChange={setDatesOpen}
-          properties={propertyList}
+          properties={sheetProperties}
           initialPropertyId={propertyId}
           initialFrom={sheetDates?.checkIn ?? null}
           initialTo={sheetDates ? addDaysYmd(sheetDates.checkOut, -1) : null}
@@ -509,8 +542,8 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
             <ReservationDetailPanel
               reservation={openReservation}
               onCopy={() => toast.success(tc('copied'))}
-              otaNightlyPrices={property?.otaNightlyPrices}
-              otaNightlyPricesFrom={property?.otaNightlyPricesFrom}
+              otaNightlyPrices={(pickProperty ?? property)?.otaNightlyPrices}
+              otaNightlyPricesFrom={(pickProperty ?? property)?.otaNightlyPricesFrom}
               displayCurrencyFallback={currency}
             />
           </ResponsiveModalContent>
