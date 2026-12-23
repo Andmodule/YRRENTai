@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { format } from 'date-fns';
 import { useTranslations } from 'next-intl';
 import { CalendarPlus, Coins, Info, LockOpen, Percent, TrendingDown, X } from 'lucide-react';
@@ -11,7 +11,14 @@ import { cn } from '@/lib/utils';
 import { isNotSent, isTargetingType, nightsCount, ymdToDate } from '@/modules/pricing/lib/pricing-ui';
 import { usePriceFormatter, useStayRangeFormatter } from '@/modules/pricing/components/shared';
 import type { Reservation } from '../types';
-import { inSelection, type MonthNight, type MonthSummary, type NightSelection } from '../lib/property-month';
+import {
+  inSelection,
+  MAX_PICK_NIGHTS,
+  type MonthNight,
+  type MonthSummary,
+  type NightSelection,
+  type RangeFieldResult,
+} from '../lib/property-month';
 
 export type NightPanelActions = {
   onSetPrice?: () => void;
@@ -28,48 +35,96 @@ export type NightPanelActions = {
 
 export type NightActionKey = 'price' | 'lower' | 'discount' | 'dates' | 'booking';
 
-/** «С» / «По» of the picked nights, inside the month on screen. */
+/** «С» / «По» of the picked nights: any dates of the calendar, not only the month on screen. */
 export type NightRangeControl = {
   min: string;
   max: string;
-  onChange: (field: 'from' | 'to', value: string) => void;
+  /** Applies the date, or says why the range stays as it was. */
+  onChange: (field: 'from' | 'to', value: string) => RangeFieldResult;
 };
 
 /**
- * Booking-style date fields for the picked nights. On a computer a date applies when the field is left or Enter is pressed:
- * applying it on every keystroke broke typing in Chrome (the half-typed «1» of «15» swapped the range ends and
- * reset the field). `key` brings a new value in when the range changes elsewhere (a drag, a tap).
+ * One date of the range. On a computer it applies when the field is left or Enter is pressed: applying it on every
+ * keystroke broke typing in Chrome (the half-typed «1» of «15»). The field is not remounted when the range changes
+ * (a phone's date picker would close): the new value is written into it. A date that was not taken goes back to the
+ * real one — the field must never show a period the prices do not go to.
  */
-export function RangeFields({ selection, range }: { selection: NightSelection; range: NightRangeControl }) {
-  const t = useTranslations('calendar.propertyMonth');
-  const field = (which: 'from' | 'to', value: string, label: string) => (
+function RangeDateField({
+  label,
+  value,
+  min,
+  max,
+  invalid,
+  onApply,
+}: {
+  label: string;
+  value: string;
+  min: string;
+  max: string;
+  invalid: boolean;
+  /** False when the date was not taken. */
+  onApply: (value: string) => boolean;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current && ref.current.value !== value) ref.current.value = value;
+  }, [value]);
+  const apply = (el: HTMLInputElement) => {
+    if (el.value !== value && !onApply(el.value)) el.value = value;
+  };
+  return (
     <label className="space-y-1 text-xs text-muted-foreground">
       <span>{label}</span>
       <Input
-        key={value}
+        ref={ref}
         type="date"
         className="h-10"
         defaultValue={value}
-        min={range.min}
-        max={range.max}
+        min={min}
+        max={max}
+        aria-invalid={invalid}
         onChange={(e) => {
           // A phone picks a date in its own picker (no half-typed values): apply at once.
-          if (window.matchMedia('(pointer: coarse)').matches && e.currentTarget.value !== value) {
-            range.onChange(which, e.currentTarget.value);
-          }
+          if (window.matchMedia('(pointer: coarse)').matches) apply(e.currentTarget);
         }}
         onBlur={(e) => {
-          // A field replaced after Enter (new `key`) must not apply its old value once more.
-          if (e.currentTarget.isConnected && e.currentTarget.value !== value) range.onChange(which, e.currentTarget.value);
+          // Escape clears the selection and takes the field away: a half-typed date must not bring it back.
+          if (e.currentTarget.isConnected) apply(e.currentTarget);
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && e.currentTarget.value !== value) {
             e.preventDefault();
-            range.onChange(which, e.currentTarget.value);
+            apply(e.currentTarget);
           }
         }}
       />
     </label>
+  );
+}
+
+/** Booking-style date fields for the picked nights. */
+export function RangeFields({ selection, range }: { selection: NightSelection; range: NightRangeControl }) {
+  const t = useTranslations('calendar.propertyMonth');
+  const fmtRange = useStayRangeFormatter();
+  const [error, setError] = useState<{ field: 'from' | 'to'; text: string } | null>(null);
+  // Another range (typed, dragged, tapped) — the message about the old one goes.
+  useEffect(() => setError(null), [selection.from, selection.to]);
+  const day = (ymd: string) => format(ymdToDate(ymd), 'dd.MM.yyyy');
+  const field = (which: 'from' | 'to', value: string, label: string) => (
+    <RangeDateField
+      label={label}
+      value={value}
+      min={range.min}
+      max={range.max}
+      invalid={error?.field === which}
+      onApply={(v) => {
+        const r = range.onChange(which, v);
+        if (r.ok || r.reason === 'empty') setError(null);
+        else if (r.reason === 'outside') setError({ field: which, text: t('rangeOutside', { from: day(range.min), to: day(range.max) }) });
+        else setError({ field: which, text: t('rangeTooLong', { max: MAX_PICK_NIGHTS, range: fmtRange(r.from, r.to), count: r.nights }) });
+        return r.ok;
+      }}
+    />
   );
   return (
     <div className="space-y-1">
@@ -77,6 +132,11 @@ export function RangeFields({ selection, range }: { selection: NightSelection; r
         {field('from', selection.from, t('rangeFrom'))}
         {field('to', selection.to, t('rangeTo'))}
       </div>
+      {error ? (
+        <p className="text-xs text-red-600 dark:text-red-400" role="alert">
+          {error.text}
+        </p>
+      ) : null}
       <p className="text-[11px] text-muted-foreground">{t('rangeHint')}</p>
     </div>
   );
@@ -116,6 +176,7 @@ export function NightPanel({
   guestPrice,
   basePrice,
   hideBelowMin = false,
+  status = null,
 }: {
   nights: readonly MonthNight[];
   selection: NightSelection | null;
@@ -135,6 +196,8 @@ export function NightPanel({
   basePrice?: ReactNode;
   /** «Цена для гостя» checks the minimum for the whole stay (room + cleaning) — the per-night note is not shown. */
   hideBelowMin?: boolean;
+  /** The picked nights reach outside the month and are still loading (or did not load). */
+  status?: ReactNode;
 }) {
   const t = useTranslations('calendar.propertyMonth');
   const fmtPrice = usePriceFormatter();
@@ -188,6 +251,7 @@ export function NightPanel({
           </div>
 
           <RangeFields selection={selection} range={range} />
+          {status}
           <NightActions actions={actions} allPast={allPast} />
           {!linked ? <p className="text-sm text-amber-700 dark:text-amber-400">{t('notLinked')}</p> : null}
 

@@ -46,6 +46,7 @@ export function MobileNightSheet({
   basePrice,
   guestPrice,
   openPrice = false,
+  status = null,
 }: {
   nights: readonly MonthNight[];
   selection: NightSelection;
@@ -62,6 +63,8 @@ export function MobileNightSheet({
   guestPrice?: ReactNode;
   /** «Выделить и отправить» picked these nights: the sheet opens on «Цена». */
   openPrice?: boolean;
+  /** The picked nights reach outside the month and are still loading (or did not load). */
+  status?: ReactNode;
 }) {
   const t = useTranslations('calendar.propertyMonth');
   const ts = useTranslations('calendar.propertyMonth.sheet');
@@ -193,6 +196,7 @@ export function MobileNightSheet({
         >
           <div role="tabpanel" id={`night-tabpanel-${tab}`} aria-labelledby={`night-tab-${tab}`} className="space-y-4 pb-2">
             <RangeFields selection={selection} range={range} />
+            {status}
             {!linked ? <p className="text-sm text-amber-700 dark:text-amber-400">{t('notLinked')}</p> : null}
 
             {tab === 'price' ? (

@@ -41,11 +41,11 @@ export function BookingSendStatus({
     ? format(atDate, atDate.getFullYear() === new Date().getFullYear() ? 'd MMM, HH:mm' : 'd MMM yyyy, HH:mm', { locale: dateLocale })
     : '';
   const auto = job.source === 'auto' ? ` ${t('auto')}` : '';
-  // Only a price run is sent again from here (opening / closing — «Продажи»), and only nights of this month.
+  // Only a price run is sent again from here (opening / closing — «Продажи»), and only from a month it touches; the whole range is picked.
   const again = job.action === 'price' ? resendRange(job) : null;
   const pick =
     again && again.from <= monthTo && again.to >= monthFrom
-      ? { from: again.from < monthFrom ? monthFrom : again.from, to: again.to > monthTo ? monthTo : again.to }
+      ? again
       : null;
 
   const tone =

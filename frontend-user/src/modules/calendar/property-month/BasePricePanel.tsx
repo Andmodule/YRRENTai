@@ -41,8 +41,9 @@ function parseNumber(s: string): number | null {
 export function BasePricePanel({
   propertyId,
   picked,
-  monthFrom,
-  monthTo,
+  fillFrom: windowFrom,
+  fillTo,
+  fillMonth,
   today,
   data,
   airbnbMode,
@@ -56,9 +57,11 @@ export function BasePricePanel({
 }: {
   propertyId: string;
   picked: readonly MonthNight[];
-  /** The month on screen — «Заполнить из Booking» fills it (from today on). */
-  monthFrom: string;
-  monthTo: string;
+  /** «Заполнить из Booking» fills these nights (from today on): the month on screen, or the picked range over several months. */
+  fillFrom: string;
+  fillTo: string;
+  /** It is the month on screen (the button says so). */
+  fillMonth: boolean;
   today: string;
   data: BasePriceOverview;
   /** How Airbnb takes its price: from the base (a discount reaches it), from Booking, or not connected. */
@@ -99,7 +102,7 @@ export function BasePricePanel({
   const withoutBase = picked.length - values.length;
   const min = values.length ? Math.min(...values) : null;
   const max = values.length ? Math.max(...values) : null;
-  const fillFrom = monthFrom < today ? today : monthFrom;
+  const fillFrom = windowFrom < today ? today : windowFrom;
   const datesOff = data.bookingSend === 'DATES_OFF';
   const sendBlock = data.bookingSend;
   const running = send.running;
@@ -496,10 +499,10 @@ export function BasePricePanel({
             type="button"
             size="sm"
             variant="outline"
-            disabled={datesOff || fillFrom > monthTo || base.fillFromBooking.isPending}
+            disabled={datesOff || fillFrom > fillTo || base.fillFromBooking.isPending}
             onClick={() =>
               base.fillFromBooking.mutate(
-                { from: fillFrom, to: monthTo },
+                { from: fillFrom, to: fillTo },
                 {
                   onSuccess: (r) => {
                     setPreview(null);
@@ -511,13 +514,13 @@ export function BasePricePanel({
             }
           >
             {base.fillFromBooking.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
-            {t('fillFromBooking')}
+            {fillMonth ? t('fillFromBooking') : t('fillFromBookingRange', { range })}
           </Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => setShowRules((v) => !v)} aria-expanded={showRules}>
             {t('rulesToggle')}
           </Button>
         </div>
-        <p className="text-[11px] text-muted-foreground">{t('fillHint')}</p>
+        <p className="text-[11px] text-muted-foreground">{t(fillMonth ? 'fillHint' : 'fillHintRange')}</p>
 
         {showRules ? (
           <div ref={rulesRef} className="scroll-mt-4 space-y-3 rounded-lg bg-muted/50 p-3">

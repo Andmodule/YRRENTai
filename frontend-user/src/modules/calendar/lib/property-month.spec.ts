@@ -4,10 +4,13 @@ import type { CalendarPromotion } from '../../pricing/api';
 import type { Property, Reservation } from '../types';
 import {
   buildMonthNights,
+  clampPick,
   inSelection,
   monthBounds,
   monthOf,
   monthWeeks,
+  isRealYmd,
+  MAX_PICK_NIGHTS,
   nextSelection,
   orderedRange,
   rangeFromFields,
@@ -265,7 +268,7 @@ describe('buildMonthNights', () => {
 
   it('a stray reversed or huge range stays short', () => {
     assert.equal(nights({ from: '2026-11-30', to: '2026-11-01' }).length, 0);
-    assert.equal(nights({ from: '2026-01-01', to: '2027-12-31' }).length, 62);
+    assert.equal(nights({ from: '2026-01-01', to: '2027-12-31' }).length, 120);
   });
 });
 
@@ -297,44 +300,79 @@ describe('range by drag and by «С / По»', () => {
     assert.deepEqual(orderedRange('2026-10-21', '2026-10-21'), ['2026-10-21', '2026-10-21']);
   });
 
-  const cur = { from: '2026-10-10', to: '2026-10-12' };
-  const MIN = '2026-10-01';
-  const MAX = '2026-10-31';
+  const cur = { from: '2027-01-03', to: '2027-01-31' };
+  const MIN = '2026-12-23';
+  const MAX = '2027-12-23';
+  const ok = (from: string, to: string) => ({ ok: true, range: { from, to } });
+  const set = (field: 'from' | 'to', value: string, of = cur) => rangeFromFields(of, field, value, MIN, MAX);
 
   it('moves one end from a field', () => {
-    assert.deepEqual(rangeFromFields(cur, 'from', '2026-10-05', MIN, MAX), { from: '2026-10-05', to: '2026-10-12' });
-    assert.deepEqual(rangeFromFields(cur, 'to', '2026-10-20', MIN, MAX), { from: '2026-10-10', to: '2026-10-20' });
+    assert.deepEqual(set('from', '2027-01-10'), ok('2027-01-10', '2027-01-31'));
+    assert.deepEqual(set('to', '2027-01-20'), ok('2027-01-03', '2027-01-20'));
+  });
+
+  it('takes a date of another month whole: 3 January – 28 February (the manager, 2026-12-23)', () => {
+    assert.deepEqual(set('to', '2027-02-28'), ok('2027-01-03', '2027-02-28'));
+    assert.deepEqual(set('from', '2026-12-28'), ok('2026-12-28', '2027-01-31'));
   });
 
   it('makes one night when both ends meet', () => {
-    assert.deepEqual(rangeFromFields(cur, 'to', '2026-10-10', MIN, MAX), { from: '2026-10-10', to: '2026-10-10' });
+    assert.deepEqual(set('to', '2027-01-03'), ok('2027-01-03', '2027-01-03'));
+    assert.deepEqual(set('from', '2027-01-31'), ok('2027-01-31', '2027-01-31'));
   });
 
-  it('swaps the ends when «По» is before «С»', () => {
-    assert.deepEqual(rangeFromFields(cur, 'to', '2026-10-03', MIN, MAX), { from: '2026-10-03', to: '2026-10-10' });
-    assert.deepEqual(rangeFromFields(cur, 'from', '2026-10-25', MIN, MAX), { from: '2026-10-12', to: '2026-10-25' });
+  it('a date past the other end picks that one night, never the nights in between', () => {
+    assert.deepEqual(set('from', '2027-03-01'), ok('2027-03-01', '2027-03-01'));
+    assert.deepEqual(set('to', '2026-12-30'), ok('2026-12-30', '2026-12-30'));
   });
 
-  it('keeps the range when a field is emptied or broken', () => {
-    assert.deepEqual(rangeFromFields(cur, 'from', '', MIN, MAX), cur);
-    assert.deepEqual(rangeFromFields(cur, 'to', '2026-1', MIN, MAX), cur);
+  it('keeps the range when a field is emptied, broken or not a real day', () => {
+    for (const v of ['', '2027-1', '2027-02-31', '2027-13-01']) assert.deepEqual(set('to', v), { ok: false, reason: 'empty' });
   });
 
-  it('cuts the range to the month on screen, at both edges', () => {
-    assert.deepEqual(rangeFromFields(cur, 'to', '2026-11-04', MIN, MAX), { from: '2026-10-10', to: '2026-10-31' });
-    assert.deepEqual(rangeFromFields(cur, 'from', '2026-09-28', MIN, MAX), { from: '2026-10-01', to: '2026-10-12' });
-    assert.deepEqual(rangeFromFields(cur, 'to', MAX, MIN, MAX), { from: '2026-10-10', to: '2026-10-31' });
+  it('refuses a date outside the calendar, takes its first and last day', () => {
+    assert.deepEqual(set('from', '2026-12-22'), { ok: false, reason: 'outside' });
+    assert.deepEqual(set('from', MIN), ok(MIN, '2027-01-31'));
+    const late = { from: '2027-12-01', to: '2027-12-10' };
+    assert.deepEqual(set('to', MAX, late), ok('2027-12-01', MAX));
+    assert.deepEqual(set('to', '2027-12-24', late), { ok: false, reason: 'outside' });
   });
 
-  it('keeps a one-day month window (min equals max)', () => {
-    assert.deepEqual(rangeFromFields(cur, 'to', '2026-10-20', '2026-10-15', '2026-10-15'), { from: '2026-10-15', to: '2026-10-15' });
+  it('takes 120 nights and says why 121 are not taken', () => {
+    assert.equal(MAX_PICK_NIGHTS, 120);
+    assert.deepEqual(set('to', '2027-05-02'), ok('2027-01-03', '2027-05-02'));
+    assert.deepEqual(set('to', '2027-05-03'), { ok: false, reason: 'tooLong', from: '2027-01-03', to: '2027-05-03', nights: 121 });
+    const may = { from: '2027-05-01', to: '2027-05-31' };
+    assert.deepEqual(set('from', '2027-01-31', may), { ok: false, reason: 'tooLong', from: '2027-01-31', to: '2027-05-31', nights: 121 });
   });
 
-  it('gives nothing when the range falls wholly outside the month', () => {
-    const late = { from: '2026-11-02', to: '2026-11-05' };
-    assert.equal(rangeFromFields(late, 'to', '2026-11-06', MIN, MAX), null);
-    const early = { from: '2026-09-02', to: '2026-09-05' };
-    assert.equal(rangeFromFields(early, 'from', '2026-09-01', MIN, MAX), null);
+  it('clampPick orders the ends and keeps at most 120 nights from the first', () => {
+    assert.deepEqual(clampPick('2027-02-28', '2027-01-03'), { from: '2027-01-03', to: '2027-02-28' });
+    assert.deepEqual(clampPick('2027-01-03', '2027-05-02'), { from: '2027-01-03', to: '2027-05-02' });
+    assert.deepEqual(clampPick('2027-01-03', '2027-09-01'), { from: '2027-01-03', to: '2027-05-02' });
+  });
+
+  it('isRealYmd takes only real days', () => {
+    assert.equal(isRealYmd('2028-02-29'), true);
+    for (const v of [null, undefined, '', '2027-02-29', '2027-2-1', 'abc']) assert.equal(isRealYmd(v), false);
+  });
+
+  it('two taps in different months make a range; a tap too far away starts over', () => {
+    const one = { from: '2027-01-03', to: '2027-01-03' };
+    assert.deepEqual(nextSelection(one, '2027-02-28'), { from: '2027-01-03', to: '2027-02-28' });
+    assert.deepEqual(nextSelection(one, '2027-05-02'), { from: '2027-01-03', to: '2027-05-02' });
+    assert.deepEqual(nextSelection(one, '2027-05-03'), { from: '2027-05-03', to: '2027-05-03' });
+  });
+
+  it('nights of the longest range are all built (they were cut at 62)', () => {
+    const property = { uuid: 'p', otaBlockedDays: ['2027-04-30'], otaNightlyPrices: { '2027-01-03': 320, '2027-05-02': 500 } };
+    const nights = buildMonthNights({
+      from: '2027-01-03', to: '2027-05-02', today: '2026-12-23', property, reservations: [], promotions: [], geniusPct: null, targetingPct: null,
+    } as unknown as Parameters<typeof buildMonthNights>[0]);
+    assert.equal(nights.length, 120);
+    assert.equal(nights.at(-1)!.ymd, '2027-05-02');
+    assert.equal(nights.at(-1)!.rack, 500);
+    assert.equal(nights.find((n) => n.ymd === '2027-04-30')!.kind, 'closed');
   });
 });
 
