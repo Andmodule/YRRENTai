@@ -6,6 +6,11 @@ import { WEEKDAYS, addDaysYmd, nightsCount } from '../../pricing/lib/pricing-ui'
 export type DatesAction = 'open' | 'close';
 /** Price of the opened nights: as Booking has it / one price / weekdays + weekend. */
 export type PriceMode = 'keep' | 'one' | 'split';
+/**
+ * What the form starts with: an empty price field in sight. Not «keep»: closed nights may carry a stand-in
+ * price on Booking (1180 for months ahead), so opening at it has to be somebody's own choice.
+ */
+export const DEFAULT_PRICE_MODE: PriceMode = 'one';
 /** Range length presets in days, like Booking's own availability planner. */
 export const RANGE_PRESETS = [3, 30, 60, 90, 365] as const;
 export type RangePreset = (typeof RANGE_PRESETS)[number] | 'custom';
@@ -65,7 +70,22 @@ export type DatesRequestBody = {
   onlyClosed?: boolean;
 };
 
-export type DatesFormError = 'property' | 'dates' | 'past' | 'tooLong' | 'tooFar' | 'weekdays' | 'price' | 'weekendPrice';
+/** `…Empty`: nothing typed yet — a hint, not a mistake (see `isHint`). */
+export type DatesFormError =
+  | 'property'
+  | 'dates'
+  | 'past'
+  | 'tooLong'
+  | 'tooFar'
+  | 'weekdays'
+  | 'price'
+  | 'priceEmpty'
+  | 'weekendPrice'
+  | 'weekendPriceEmpty';
+
+export function isHint(error: DatesFormError): boolean {
+  return error === 'priceEmpty' || error === 'weekendPriceEmpty';
+}
 
 /** Last night that may be opened: RentAI pushes availability `horizonDays` ahead, today included. */
 export function lastAllowedNight(today: string, horizonDays: number): string {
@@ -95,11 +115,11 @@ export function buildDatesRequest(
   }
   if (s.action === 'open' && s.priceMode !== 'keep') {
     const price = parsePrice(s.price);
-    if (price == null) return { ok: false, error: 'price' };
+    if (price == null) return { ok: false, error: s.price.trim() ? 'price' : 'priceEmpty' };
     body.price = price;
     if (s.priceMode === 'split') {
       const weekend = parsePrice(s.weekendPrice);
-      if (weekend == null) return { ok: false, error: 'weekendPrice' };
+      if (weekend == null) return { ok: false, error: s.weekendPrice.trim() ? 'weekendPrice' : 'weekendPriceEmpty' };
       body.weekendPrice = weekend;
     }
     if (!s.repriceOpen) body.onlyClosed = true;
@@ -128,6 +148,17 @@ const SKIP_ORDER: readonly SkipReason[] = ['booked', 'crm', 'belowMin', 'unchang
 /** Non-zero skip reasons, most telling first. */
 export function skippedList(skipped: Partial<Record<SkipReason, number>>): [SkipReason, number][] {
   return SKIP_ORDER.map((r) => [r, skipped[r] ?? 0] as [SkipReason, number]).filter(([, n]) => n > 0);
+}
+
+/**
+ * Open nights a new price will not reach, because «Менять цену и у уже открытых дат» is off. The server
+ * counts them as `unchanged` (with `onlyClosed` nothing else lands there), which reads as «already right».
+ */
+export function openNightsKeepingPrice(
+  body: Pick<DatesRequestBody, 'onlyClosed'>,
+  skipped: Partial<Record<SkipReason, number>>,
+): number {
+  return body.onlyClosed ? (skipped.unchanged ?? 0) : 0;
 }
 
 /** «~2 мин» style rounding for the run estimate: whole minutes from one minute up. */

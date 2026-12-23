@@ -4,9 +4,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { toast } from 'sonner';
-import { AlertTriangle, CalendarDays, Check, Clock, Loader2, Lock, LockOpen } from 'lucide-react';
+import { AlertTriangle, CalendarDays, Check, ChevronDown, Clock, Loader2, Lock, LockOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { ResponsiveModal, ResponsiveModalContent } from '@/components/ui/responsive-modal';
@@ -25,16 +26,20 @@ import {
   type CalendarDatesPreview,
 } from '../calendar-dates-api';
 import {
+  DEFAULT_PRICE_MODE,
   HORIZON_PRESETS,
   RANGE_PRESETS,
   buildDatesRequest,
   estimateParts,
+  isHint,
   lastAllowedNight,
+  openNightsKeepingPrice,
   parsePrice,
   presetLastNight,
   requestKey,
   skippedList,
   type DatesAction,
+  type DatesRequestBody,
   type PriceMode,
   type RangePreset,
 } from '../lib/calendar-dates';
@@ -88,11 +93,11 @@ export function CalendarDatesSheet({
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
   const [days, setDays] = useState<Set<BookingWeekday>>(new Set(WEEKDAYS));
-  const [priceMode, setPriceMode] = useState<PriceMode>('keep');
+  const [priceMode, setPriceMode] = useState<PriceMode>(DEFAULT_PRICE_MODE);
   const [price, setPrice] = useState('');
   const [weekendPrice, setWeekendPrice] = useState('');
   const [repriceOpen, setRepriceOpen] = useState(false);
-  const [shown, setShown] = useState<{ key: string; data: CalendarDatesPreview } | null>(null);
+  const [shown, setShown] = useState<{ key: string; body: DatesRequestBody; data: CalendarDatesPreview } | null>(null);
 
   // Reset every time the sheet opens.
   useEffect(() => {
@@ -118,7 +123,7 @@ export function CalendarDatesSheet({
       setTo(presetLastNight(start, 90));
     }
     setDays(new Set(WEEKDAYS));
-    setPriceMode('keep');
+    setPriceMode(DEFAULT_PRICE_MODE);
     setPrice('');
     setWeekendPrice('');
     setRepriceOpen(false);
@@ -160,7 +165,7 @@ export function CalendarDatesSheet({
     if (!request.ok) return;
     try {
       const data = await preview.mutateAsync(request.body);
-      setShown({ key: requestKey(request.body), data });
+      setShown({ key: requestKey(request.body), body: request.body, data });
     } catch (e) {
       setShown(null);
       toast.error(getApiErrorMessage(e) ?? t('error'));
@@ -185,7 +190,11 @@ export function CalendarDatesSheet({
   const footer =
     step === 'form' ? (
       <div className="flex w-full flex-col gap-2">
-        {!request.ok ? <p className="text-xs text-destructive">{t(`errors.${request.error}`)}</p> : null}
+        {!request.ok ? (
+          <p className={cn('text-xs', isHint(request.error) ? 'text-muted-foreground' : 'text-destructive')}>
+            {t(`errors.${request.error}`)}
+          </p>
+        ) : null}
         <div className="flex gap-2">
           <Button variant="outline" className="flex-1" onClick={() => onOpenChange(false)} disabled={apply.isPending}>
             {t('cancel')}
@@ -406,7 +415,7 @@ export function CalendarDatesSheet({
             ) : null}
 
             {shown ? (
-              <PreviewCard data={shown.data} stale={!fresh} currency={currency} />
+              <PreviewCard data={shown.data} body={shown.body} stale={!fresh} currency={currency} />
             ) : (
               <p className="text-xs text-muted-foreground">{t('checkHint')}</p>
             )}
@@ -419,13 +428,26 @@ export function CalendarDatesSheet({
   );
 }
 
-function PreviewCard({ data, stale, currency }: { data: CalendarDatesPreview; stale: boolean; currency: string | null }) {
+function PreviewCard({
+  data,
+  body,
+  stale,
+  currency,
+}: {
+  data: CalendarDatesPreview;
+  /** The request this preview answers (the form may have moved on). */
+  body: DatesRequestBody;
+  stale: boolean;
+  currency: string | null;
+}) {
   const t = useTranslations('calendar.datesForm');
   const fmtRange = useStayRangeFormatter();
   const fmtPrice = usePriceFormatter();
   const total = data.changes.open + data.changes.close + data.changes.price;
   const time = estimateParts(data.estimateSeconds);
-  const skipped = skippedList(data.skipped);
+  const keepPrice = openNightsKeepingPrice(body, data.skipped);
+  // Those nights get their own line: «already as needed» would be untrue of them.
+  const skipped = skippedList(keepPrice > 0 ? { ...data.skipped, unchanged: 0 } : data.skipped);
   return (
     <section className={cn('space-y-3 rounded-xl border border-border px-3.5 py-3', stale && 'opacity-50')}>
       <SectionTitle>{t('previewTitle')}</SectionTitle>
@@ -436,7 +458,7 @@ function PreviewCard({ data, stale, currency }: { data: CalendarDatesPreview; st
       </p>
       {stale ? <p className="text-xs text-amber-700 dark:text-amber-400">{t('stale')}</p> : null}
       {total === 0 && !(data.action === 'close' && data.alreadyClosed > 0) ? (
-        <p className="text-sm">{t('nothing')}</p>
+        <p className="text-sm">{t(keepPrice > 0 ? 'nothingClosed' : 'nothing')}</p>
       ) : total === 0 ? null : (
         <ul className="space-y-1 text-sm">
           {data.changes.open > 0 ? <li className="font-semibold text-emerald-700 dark:text-emerald-400">{t('changeOpen', { count: data.changes.open })}</li> : null}
@@ -444,6 +466,7 @@ function PreviewCard({ data, stale, currency }: { data: CalendarDatesPreview; st
           {data.changes.price > 0 ? <li className="font-semibold text-amber-700 dark:text-amber-400">{t('changePrice', { count: data.changes.price })}</li> : null}
         </ul>
       )}
+      {keepPrice > 0 ? <p className={WARN_BOX}>{t('openKeepPrice', { count: keepPrice })}</p> : null}
       {data.action === 'close' && data.alreadyClosed > 0 ? (
         <p className="text-sm">{t('alreadyClosed', { count: data.alreadyClosed })}</p>
       ) : null}
@@ -631,72 +654,95 @@ function AutoOpenCard({ propertyId, currency }: { propertyId: string; currency: 
 
   const last = s?.lastResult ?? null;
   const lastDate = last ? fmtRange(last.at.slice(0, 10), last.at.slice(0, 10)) : '';
+  /** What is saved on the server, not what is being typed inside. */
+  const state = auto.isError
+    ? t('stateError')
+    : auto.isLoading
+      ? '…'
+      : s?.enabled
+        ? [t('stateOn', { count: s.horizonDays }), auto.data?.dryRun ? t('stateDryRun') : null].filter(Boolean).join(' · ')
+        : t('stateOff');
 
+  // Folded: its price field used to be the only one in sight and was taken for the price of the dates above.
   return (
-    <section className="space-y-3 rounded-xl border border-dashed border-border px-3.5 py-3">
-      <SectionTitle>{t('title')}</SectionTitle>
-      {auto.isError ? (
-        <p className={WARN_BOX}>{getApiErrorMessage(auto.error) ?? t('error')}</p>
-      ) : auto.isLoading ? (
-        <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-      ) : (
-        <>
-          <p className="text-xs text-muted-foreground">{t('hint')}</p>
-          <label className="flex min-h-11 cursor-pointer items-center gap-3">
-            <Checkbox checked={enabled} onCheckedChange={(v) => setEnabled(v === true)} />
-            <span className="text-sm font-medium">{t('toggle')}</span>
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {HORIZON_PRESETS.map((d) => (
-              <ChoiceChip key={d} selected={horizon === d} onClick={() => setHorizon(d)}>
-                {t(`horizon.${d}`)}
-              </ChoiceChip>
-            ))}
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="space-y-1.5 text-xs font-medium text-muted-foreground">
-              {t('price', { currency: currency ?? '' })}
-              <Input inputMode="decimal" value={price} placeholder="0" onChange={(e) => setPrice(e.target.value)} />
+    <Collapsible className="rounded-xl border border-dashed border-border">
+      <h3>
+        <CollapsibleTrigger className="group flex min-h-11 w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span className="min-w-0 flex-1 space-y-0.5">
+            <span className="block text-sm font-semibold text-foreground">{t('title')}</span>
+            <span className="block text-xs text-muted-foreground">{t('scope')}</span>
+            <span className="block text-xs font-medium text-foreground">{state}</span>
+          </span>
+          <ChevronDown
+            className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
+            aria-hidden
+          />
+        </CollapsibleTrigger>
+      </h3>
+      <CollapsibleContent className="space-y-3 px-3.5 pb-3">
+        {auto.isError ? (
+          <p className={WARN_BOX}>{getApiErrorMessage(auto.error) ?? t('error')}</p>
+        ) : auto.isLoading ? (
+          <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+        ) : (
+          <>
+            <p className="text-xs text-muted-foreground">{t('hint')}</p>
+            <label className="flex min-h-11 cursor-pointer items-center gap-3">
+              <Checkbox checked={enabled} onCheckedChange={(v) => setEnabled(v === true)} />
+              <span className="text-sm font-medium">{t('toggle')}</span>
             </label>
-            <label className="space-y-1.5 text-xs font-medium text-muted-foreground">
-              {t('weekendPrice', { currency: currency ?? '' })}
-              <Input inputMode="decimal" value={weekend} placeholder={t('optional')} onChange={(e) => setWeekend(e.target.value)} />
-            </label>
-          </div>
-          {s?.enabled && s.openedUntil ? (
-            <p className="text-xs text-muted-foreground">{t('openedUntil', { date: fmtRange(s.openedUntil, s.openedUntil) })}</p>
-          ) : null}
-          {last ? (
-            <p className="text-xs text-muted-foreground">
-              {last.error === 'BUSY'
-                ? t('lastBusy', { date: lastDate })
-                : last.error
-                  ? t('lastError', { date: lastDate, error: last.error })
-                  : last.dryRun
-                    ? t('lastDry', { date: lastDate, opened: last.opened })
-                    : t('lastRun', { date: lastDate, opened: last.opened, failed: last.failed })}
-            </p>
-          ) : null}
-          {s && s.keepClosed > 0 ? <p className="text-xs text-muted-foreground">{t('keepClosed', { count: s.keepClosed })}</p> : null}
-          {grows ? <p className={WARN_BOX}>{t('horizonGrows', { days: horizon - s!.horizonDays })}</p> : null}
-          {auto.data?.dryRun ? <p className={WARN_BOX}>{t('dryRunNote')}</p> : null}
-          {priceNum != null ? (
-            <p className="text-xs text-muted-foreground">
-              {t('summary', {
-                days: horizon,
-                price: fmtPrice(priceNum, currency),
-                weekend: weekendNum != null ? fmtPrice(weekendNum, currency) : fmtPrice(priceNum, currency),
-              })}
-            </p>
-          ) : null}
-          <div className="flex justify-end">
-            <Button size="sm" onClick={save} disabled={!canSave}>
-              {saveAuto.isPending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null}
-              {t('save')}
-            </Button>
-          </div>
-        </>
-      )}
-    </section>
+            <div className="flex flex-wrap gap-2">
+              {HORIZON_PRESETS.map((d) => (
+                <ChoiceChip key={d} selected={horizon === d} onClick={() => setHorizon(d)}>
+                  {t(`horizon.${d}`)}
+                </ChoiceChip>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1.5 text-xs font-medium text-muted-foreground">
+                {t('price', { currency: currency ?? '' })}
+                <Input inputMode="decimal" value={price} placeholder="0" onChange={(e) => setPrice(e.target.value)} />
+              </label>
+              <label className="space-y-1.5 text-xs font-medium text-muted-foreground">
+                {t('weekendPrice', { currency: currency ?? '' })}
+                <Input inputMode="decimal" value={weekend} placeholder={t('optional')} onChange={(e) => setWeekend(e.target.value)} />
+              </label>
+            </div>
+            {s?.enabled && s.openedUntil ? (
+              <p className="text-xs text-muted-foreground">{t('openedUntil', { date: fmtRange(s.openedUntil, s.openedUntil) })}</p>
+            ) : null}
+            {last ? (
+              <p className="text-xs text-muted-foreground">
+                {last.error === 'BUSY'
+                  ? t('lastBusy', { date: lastDate })
+                  : last.error
+                    ? t('lastError', { date: lastDate, error: last.error })
+                    : last.dryRun
+                      ? t('lastDry', { date: lastDate, opened: last.opened })
+                      : t('lastRun', { date: lastDate, opened: last.opened, failed: last.failed })}
+              </p>
+            ) : null}
+            {s && s.keepClosed > 0 ? <p className="text-xs text-muted-foreground">{t('keepClosed', { count: s.keepClosed })}</p> : null}
+            {grows ? <p className={WARN_BOX}>{t('horizonGrows', { days: horizon - s!.horizonDays })}</p> : null}
+            {auto.data?.dryRun ? <p className={WARN_BOX}>{t('dryRunNote')}</p> : null}
+            {priceNum != null ? (
+              <p className="text-xs text-muted-foreground">
+                {t('summary', {
+                  days: horizon,
+                  price: fmtPrice(priceNum, currency),
+                  weekend: weekendNum != null ? fmtPrice(weekendNum, currency) : fmtPrice(priceNum, currency),
+                })}
+              </p>
+            ) : null}
+            <div className="flex justify-end">
+              <Button size="sm" onClick={save} disabled={!canSave}>
+                {saveAuto.isPending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null}
+                {t('save')}
+              </Button>
+            </div>
+          </>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

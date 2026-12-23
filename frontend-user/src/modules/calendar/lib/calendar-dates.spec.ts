@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  DEFAULT_PRICE_MODE,
   MAX_RANGE_NIGHTS,
   RANGE_PRESETS,
   buildDatesRequest,
   estimateParts,
+  isHint,
   lastAllowedNight,
+  openNightsKeepingPrice,
   parsePrice,
   presetLastNight,
   requestKey,
@@ -129,11 +132,62 @@ describe('buildDatesRequest', () => {
     assert.deepEqual(buildDatesRequest(form({ to: '2026-10-31' }), TODAY), { ok: false, error: 'dates' });
     assert.deepEqual(buildDatesRequest(form({ to: '' }), TODAY), { ok: false, error: 'dates' });
     assert.deepEqual(buildDatesRequest(form({ weekdays: new Set() }), TODAY), { ok: false, error: 'weekdays' });
-    assert.deepEqual(buildDatesRequest(form({ priceMode: 'one', price: '' }), TODAY), { ok: false, error: 'price' });
+    assert.deepEqual(buildDatesRequest(form({ priceMode: 'one', price: 'abc' }), TODAY), { ok: false, error: 'price' });
     assert.deepEqual(buildDatesRequest(form({ priceMode: 'split', price: '900', weekendPrice: '0' }), TODAY), {
       ok: false,
       error: 'weekendPrice',
     });
+  });
+});
+
+describe('the form as it opens', () => {
+  const fresh = (over: Partial<DatesFormState> = {}) => buildDatesRequest(form({ priceMode: DEFAULT_PRICE_MODE, ...over }), TODAY);
+
+  it('asks for a price first: nothing can be checked or sent without one', () => {
+    assert.equal(DEFAULT_PRICE_MODE, 'one');
+    for (const price of ['', '   ']) assert.deepEqual(fresh({ price }), { ok: false, error: 'priceEmpty' });
+    for (const price of ['0', '-5', 'abc']) assert.deepEqual(fresh({ price }), { ok: false, error: 'price' }, price);
+    assert.deepEqual(fresh({ price: '', repriceOpen: true }), { ok: false, error: 'priceEmpty' });
+  });
+
+  it('«as on Booking» and closing go without a price', () => {
+    assert.ok(fresh({ priceMode: 'keep' }).ok);
+    assert.ok(fresh({ action: 'close' }).ok);
+  });
+
+  it('350 with open nights re-priced too: the price goes, «only closed» does not', () => {
+    const r = fresh({ price: '350', repriceOpen: true });
+    assert.deepEqual(r, {
+      ok: true,
+      body: { propertyId: 'p1', action: 'open', dateFrom: '2026-11-01', dateTo: '2026-12-01', price: 350 },
+    });
+  });
+
+  it('weekdays + weekend: each empty field is a hint, junk is a mistake', () => {
+    const split = (price: string, weekendPrice: string) => {
+      const r = fresh({ priceMode: 'split', price, weekendPrice });
+      return r.ok ? null : r.error;
+    };
+    assert.equal(split('', ''), 'priceEmpty');
+    assert.equal(split('', '400'), 'priceEmpty');
+    assert.equal(split('350', ' '), 'weekendPriceEmpty');
+    assert.equal(split('350', 'x'), 'weekendPrice');
+    assert.equal(split('350', '400'), null);
+  });
+
+  it('only an empty price is a hint', () => {
+    assert.ok(isHint('priceEmpty') && isHint('weekendPriceEmpty'));
+    for (const e of ['property', 'dates', 'past', 'tooLong', 'tooFar', 'weekdays', 'price', 'weekendPrice'] as const) {
+      assert.equal(isHint(e), false, e);
+    }
+  });
+});
+
+describe('openNightsKeepingPrice', () => {
+  it('counts open nights left out only when «only closed» was asked', () => {
+    assert.equal(openNightsKeepingPrice({ onlyClosed: true }, { unchanged: 12, booked: 3 }), 12);
+    assert.equal(openNightsKeepingPrice({ onlyClosed: true }, { booked: 3 }), 0);
+    assert.equal(openNightsKeepingPrice({}, { unchanged: 12 }), 0);
   });
 });
 
