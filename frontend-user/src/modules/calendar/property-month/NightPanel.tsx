@@ -78,10 +78,14 @@ function RangeDateField({
     window.addEventListener('pointerdown', down, true);
     window.addEventListener('pointerup', up, true);
     window.addEventListener('pointercancel', up, true);
+    // A field left with Tab: no click follows.
+    const key = () => void (pressed.current = false);
+    window.addEventListener('keydown', key, true);
     return () => {
       window.removeEventListener('pointerdown', down, true);
       window.removeEventListener('pointerup', up, true);
       window.removeEventListener('pointercancel', up, true);
+      window.removeEventListener('keydown', key, true);
     };
   }, []);
   /** False when the date was not taken (the field is back to the real one). */
@@ -129,15 +133,18 @@ function swallowNextClick() {
     e.preventDefault();
     e.stopPropagation();
   };
-  const done = () =>
-    void window.setTimeout(() => {
-      window.removeEventListener('click', eat, true);
-      window.removeEventListener('pointerup', done, true);
-      window.removeEventListener('pointercancel', done, true);
-    }, 0);
+  const off = () => {
+    window.removeEventListener('click', eat, true);
+    window.removeEventListener('pointerup', done, true);
+    window.removeEventListener('pointercancel', done, true);
+    window.removeEventListener('pointerdown', off, true);
+  };
+  const done = () => void window.setTimeout(off, 0);
   window.addEventListener('click', eat, true);
   window.addEventListener('pointerup', done, true);
   window.addEventListener('pointercancel', done, true);
+  // The release may never reach the page (a native list takes it): the next press is a new one, its click counts.
+  window.addEventListener('pointerdown', off, true);
 }
 
 /** Booking-style date fields for the picked nights. */

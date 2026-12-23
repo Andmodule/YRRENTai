@@ -412,8 +412,10 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
                 </Button>
               </div>
             ) : null}
+            <MonthGrid month={month} nights={nights} selection={selection} onPick={onPick} onRange={onRange} rows={cellRows} />
+            {/* Under the grid: above it the note would move the cells when a drag or a tap starts a new pick. */}
             {spans && selection ? (
-              <p className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-950 dark:border-blue-500/40 dark:bg-blue-500/10 dark:text-blue-100">
+              <p className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-950 dark:border-blue-500/40 dark:bg-blue-500/10 dark:text-blue-100">
                 <span className="min-w-0 flex-1">
                   {t('spansNote', { range: fmtRange(selection.from, selection.to), count: nightsCount(selection.from, selection.to) })}
                 </span>
@@ -422,7 +424,6 @@ export function PropertyMonthView({ propertyId }: { propertyId: string }) {
                 </Button>
               </p>
             ) : null}
-            <MonthGrid month={month} nights={nights} selection={selection} onPick={onPick} onRange={onRange} rows={cellRows} />
             <p className="mt-2 text-xs text-muted-foreground">{t('gridHint')}</p>
             {sheetMode && selection ? (
               <MobileNightSheet
