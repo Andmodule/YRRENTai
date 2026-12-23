@@ -654,6 +654,11 @@ function AutoOpenCard({ propertyId, currency }: { propertyId: string; currency: 
 
   const last = s?.lastResult ?? null;
   const lastDate = last ? fmtRange(last.at.slice(0, 10), last.at.slice(0, 10)) : '';
+  const unsaved =
+    enabled !== (s?.enabled ?? false) ||
+    horizon !== (s?.horizonDays ?? 90) ||
+    price !== (s?.price != null ? String(s.price) : '') ||
+    weekend !== (s?.weekendPrice != null ? String(s.weekendPrice) : '');
   /** What is saved on the server, not what is being typed inside. */
   const state = auto.isError
     ? t('stateError')
@@ -672,6 +677,9 @@ function AutoOpenCard({ propertyId, currency }: { propertyId: string; currency: 
             <span className="block text-sm font-semibold text-foreground">{t('title')}</span>
             <span className="block text-xs text-muted-foreground">{t('scope')}</span>
             <span className="block text-xs font-medium text-foreground">{state}</span>
+            {unsaved && !auto.isLoading && !auto.isError ? (
+              <span className="block text-xs font-medium text-amber-700 dark:text-amber-400">{t('stateUnsaved')}</span>
+            ) : null}
           </span>
           <ChevronDown
             className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"

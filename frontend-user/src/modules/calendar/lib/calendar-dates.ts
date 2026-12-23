@@ -151,8 +151,9 @@ export function skippedList(skipped: Partial<Record<SkipReason, number>>): [Skip
 }
 
 /**
- * Open nights a new price will not reach, because «Менять цену и у уже открытых дат» is off. The server
- * counts them as `unchanged` (with `onlyClosed` nothing else lands there), which reads as «already right».
+ * Nights with an open rate that a new price will not reach, because «Менять цену и у уже открытых дат» is
+ * off. The server counts them as `unchanged` before it looks at the price or the rooms: some may cost this
+ * much already, some may have no room for sale — so the text must not call them «on sale» or «old price».
  */
 export function openNightsKeepingPrice(
   body: Pick<DatesRequestBody, 'onlyClosed'>,
