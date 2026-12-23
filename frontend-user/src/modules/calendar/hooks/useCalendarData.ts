@@ -5,7 +5,7 @@ import { addDays, format, parseISO } from 'date-fns';
 import { apiClient } from '@/lib/api/client';
 import type { CalendarDateRange, Property, Reservation } from '../types';
 
-interface CalendarApiResponse {
+export interface CalendarApiResponse {
   properties: Property[];
   reservations: Reservation[];
 }
@@ -79,7 +79,7 @@ function withOtaBlockedBars(data: CalendarApiResponse): CalendarApiResponse {
 }
 
 /** `propertyId` — one property only (its month calendar): Booking is read for it alone. */
-export function useCalendarData(dateRange: CalendarDateRange, propertyId?: string) {
+export function useCalendarData(dateRange: CalendarDateRange, propertyId?: string, enabled = true) {
   const from = format(dateRange.start, 'yyyy-MM-dd');
   const to = format(dateRange.end, 'yyyy-MM-dd');
 
@@ -102,6 +102,7 @@ export function useCalendarData(dateRange: CalendarDateRange, propertyId?: strin
      * WS is primary invalidation. Slow poll is fallback only.
      * Nav arrows stay disabled while isFetching so we wait for Zodomus-paced overlay.
      */
+    enabled,
     staleTime: 60_000,
     refetchInterval: 60_000,
     refetchOnWindowFocus: false,

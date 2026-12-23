@@ -35,7 +35,7 @@ import { ReservationDetailPanel, ReservationDetailPanelFooter } from './componen
 import { CalendarPlanbyGrid, type CalendarPricingProps } from './components/CalendarPlanbyGrid';
 import { getCalendarPlanbyTheme } from './lib/planby-app-theme';
 import { parseLocalCalendarDay } from './lib/calendar-api-dates';
-import { monthBounds } from './lib/property-month';
+import { clampPick } from './lib/property-month';
 import { isBookingIdPinQuery, normalizeCalendarQuery, reservationMatchesQuery } from './calendarSearch';
 import { useCalendarPromotions, usePricingAccess, usePricingProperties } from '@/modules/pricing/hooks';
 import { PromotionFormSheet, type PromotionFormInitial } from '@/modules/pricing/components/PromotionFormSheet';
@@ -347,10 +347,9 @@ export function CalendarView({
       .map((p) => p.uuid);
     const from = addDaysYmd(firstDayYmd, selection.d1);
     const to = addDaysYmd(firstDayYmd, selection.d2);
-    // One property: its month opens with these nights picked (the range is cut to the month of «from»).
+    // One property: its month opens with these nights picked (cut only when there are more than a month page can take).
     const single = rows.length === 1 ? rows[0]!.uuid : null;
-    const monthEnd = monthBounds(from.slice(0, 7)).to;
-    const monthTo = to > monthEnd ? monthEnd : to;
+    const monthTo = clampPick(from, to).to;
     return {
       bookingIds,
       single,

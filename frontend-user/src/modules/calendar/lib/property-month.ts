@@ -9,6 +9,7 @@ import {
   type CellPromotion,
   nightPrices,
   type NightPrices,
+  nightsCount,
   nightTargetingPct,
   promotionsForCell,
   stayNights,
@@ -56,6 +57,9 @@ export function monthWeeks(ym: string): (string | null)[][] {
 /** Inclusive range of nights picked in the grid. */
 export type NightSelection = { from: string; to: string };
 
+/** The most nights picked at once (four months): the server reads and prices at most 120 days per request. */
+export const MAX_PICK_NIGHTS = 120;
+
 /**
  * Airbnb-like picking: a click picks one night; a click on another night while one is picked makes a range;
  * the next click starts over. A click on the only picked night clears the selection.
@@ -63,6 +67,8 @@ export type NightSelection = { from: string; to: string };
 export function nextSelection(sel: NightSelection | null, ymd: string): NightSelection | null {
   if (!sel || sel.from !== sel.to) return { from: ymd, to: ymd };
   if (sel.from === ymd) return null;
+  // The first night may be in another month: too far away — start over from the clicked night.
+  if (nightsCount(...orderedRange(sel.from, ymd)) > MAX_PICK_NIGHTS) return { from: ymd, to: ymd };
   return ymd < sel.from ? { from: ymd, to: sel.from } : { from: sel.from, to: ymd };
 }
 
@@ -77,10 +83,64 @@ export function orderedRange(a: string, b: string): [string, string] {
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
+/** A real day as yyyy-MM-dd («2027-02-31» is not one). */
+export function isRealYmd(v: string | null | undefined): v is string {
+  if (!v || !YMD.test(v)) return false;
+  const d = new Date(`${v}T12:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+/** Two days as a range, at most MAX_PICK_NIGHTS from the first one. */
+export function clampPick(a: string, b: string): NightSelection {
+  const [from, to] = orderedRange(a, b);
+  const last = addDaysYmd(from, MAX_PICK_NIGHTS - 1);
+  return { from, to: to > last ? last : to };
+}
+
 /**
- * «С» / «По» typed in the panel → the picked nights, kept inside the month on screen ([min, max]).
- * An empty or broken field leaves the other end as it was; «По» before «С» swaps them; null when nothing
- * of it falls inside the month.
+ * Nights to pick again after a broken-off run: all of them, or — when they are more than one pick takes — the part
+ * that starts with the month on screen (`cut`: the button names it).
+ */
+export function pickAgainRange(again: NightSelection, monthFrom: string): NightSelection & { cut: boolean } {
+  if (nightsCount(again.from, again.to) <= MAX_PICK_NIGHTS) return { ...again, cut: false };
+  const from = again.from > monthFrom ? again.from : monthFrom;
+  return { ...clampPick(from, again.to), cut: true };
+}
+
+/**
+ * Which nights the panel works on: the month on screen while the picked ones are inside it, else the picked range
+ * itself (`spans`).
+ */
+export function pickWindow(sel: NightSelection | null, monthFrom: string, monthTo: string): NightSelection & { spans: boolean } {
+  const spans = sel != null && (sel.from < monthFrom || sel.to > monthTo);
+  return spans ? { from: sel.from, to: sel.to, spans } : { from: monthFrom, to: monthTo, spans };
+}
+
+/**
+ * The picked nights are not here yet. react-query shows the previous window's answer (`isPlaceholderData`) until the
+ * new one comes — also for the month on screen right after it was turned: nothing may be priced on those nights.
+ */
+export function pickIsLoading(sel: NightSelection | null, q: { data: unknown; isPlaceholderData: boolean }): boolean {
+  return sel != null && (q.data == null || q.isPlaceholderData);
+}
+
+/** The end of the range a jump in `field` to `night` took away. */
+export type ReplacedEnd = { field: 'from' | 'to'; night: string; end: string };
+
+/** What a date typed in «С» / «По» does: the new range, or why the old one stays. */
+export type RangeFieldResult =
+  | { ok: true; range: NightSelection; replaced: ReplacedEnd | null }
+  | { ok: false; reason: 'empty' }
+  | { ok: false; reason: 'outside' }
+  | { ok: false; reason: 'tooLong'; from: string; to: string; nights: number };
+
+/**
+ * «С» / «По» typed in the panel → the picked nights; other months are fine, [min, max] is the calendar's reach.
+ * «С» after «По» (or «По» before «С») picks that one night: the other end is typed next, and nights between the
+ * old range and the new date are never picked by accident. Nothing is cut silently: a date that does not fit
+ * leaves the range as it was, with the reason.
+ * `replaced` — the other end that such a jump took away: a slip («3 March» for «3 January») corrected in the same
+ * field gets it back, instead of a range from the new date to the slip.
  */
 export function rangeFromFields(
   current: NightSelection,
@@ -88,12 +148,18 @@ export function rangeFromFields(
   value: string,
   min: string,
   max: string,
-): NightSelection | null {
-  const next = { ...current };
-  if (YMD.test(value)) next[field] = value;
-  const [from, to] = orderedRange(next.from, next.to);
-  if (to < min || from > max) return null;
-  return { from: from < min ? min : from, to: to > max ? max : to };
+  replaced: ReplacedEnd | null = null,
+): RangeFieldResult {
+  if (!isRealYmd(value)) return { ok: false, reason: 'empty' };
+  if (value < min || value > max) return { ok: false, reason: 'outside' };
+  const other = field === 'from' ? 'to' : 'from';
+  const otherEnd =
+    replaced && replaced.field === field && current.from === current.to && current.from === replaced.night ? replaced.end : current[other];
+  const next = field === 'from' ? { from: value, to: otherEnd } : { from: otherEnd, to: value };
+  if (next.from > next.to) return { ok: true, range: { from: value, to: value }, replaced: { field, night: value, end: otherEnd } };
+  const nights = nightsCount(next.from, next.to);
+  if (nights > MAX_PICK_NIGHTS) return { ok: false, reason: 'tooLong', ...next, nights };
+  return { ok: true, range: next, replaced: null };
 }
 
 /**
@@ -165,7 +231,7 @@ export function buildMonthNights(input: {
   }
 
   const out: MonthNight[] = [];
-  for (let ymd = input.from; ymd <= input.to && out.length < 62; ymd = addDaysYmd(ymd, 1)) {
+  for (let ymd = input.from; ymd <= input.to && out.length < MAX_PICK_NIGHTS; ymd = addDaysYmd(ymd, 1)) {
     const res = byNight.get(ymd) ?? null;
     const rawRack = property.otaNightlyPrices?.[ymd];
     const rack = rawRack != null && Number.isFinite(rawRack) && rawRack > 0 ? rawRack : null;
